@@ -100,8 +100,8 @@ nix flake check                             # all of them
   look or keys needs it updated.
 - `nixos` covers `--list`, `--json`, named runs, `after` waiting, a step
   without `run`, a secret's step, a backup (copied by OSC 52, never
-  shown, recorded by hash, needed again on change), a login's (its user
-  name shown), exit 3, and the list a switch prints.
+  shown, recorded by hash, needed again on change), exit 3, and the list a
+  switch prints.
 - Change the template? Evaluate it: in `templates/default`, `nix eval
   .#nixosConfigurations.example.config.system.build.toplevel.drvPath
   --override-input finish-setup path:../.. --no-write-lock-file`.

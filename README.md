@@ -289,34 +289,18 @@ A step that needs the secret can wait for it: `after = [
 
 ## Backing up keys made on the machine
 
-Two kinds of secret deserve a backup step:
+A backup step is for what cannot be made again: a key every encrypted copy
+of your data or secrets depends on, such as a secrets manager's master key.
+A key that can simply be replaced (a host's own key, a WireGuard key a peer
+can be told again, a disk's key file next to its passphrase) needs none.
 
-- **What cannot be made again**: a key every encrypted copy of your data or
-  secrets depends on, such as a secrets manager's master key. A key that can
-  simply be replaced (a host's own key, a WireGuard key a peer can be told
-  again, a disk's key file next to its passphrase) needs none.
-- **Logins people sign in with**: an app's admin password made by the
-  configuration, which belongs in a password manager. Give `userFile` too:
-  the user name is shown (it is not secret), the password copied.
-
-Each is backed up once, and again whenever it changes:
+It is backed up once, and again whenever it changes:
 
 ```nix
 finish-setup.steps.backup-host-key = config.lib.finish-setup.backup {
   description = "this host's sops key";
   file = "/var/lib/sops-nix/key.txt";
   where = "the password manager's \"hosts\" entry";   # optional
-};
-```
-
-A login:
-
-```nix
-finish-setup.steps.jellyfin-admin-login = config.lib.finish-setup.backup {
-  description = "Jellyfin's administrator login";
-  file = cfg.admin.passwordFile;
-  userFile = cfg.admin.userFile;
-  where = "your password manager";
 };
 ```
 
@@ -413,7 +397,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `finish-setup.package` | system | the command, read-only |
 | `config.lib.finish-setup.checks` | all | the check helpers |
 | `config.lib.finish-setup.secret { description; file; … }` | all | a step for a secret file |
-| `config.lib.finish-setup.backup { description; file; where?; userFile?; … }` | all | a step to back up a key that cannot be made again, or a login (`userFile`) |
+| `config.lib.finish-setup.backup { description; file; where?; … }` | all | a step to back up a key that cannot be made again |
 
 ### Flake outputs
 
