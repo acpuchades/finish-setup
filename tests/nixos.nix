@@ -23,6 +23,13 @@ pkgs.testers.runNixOSTest {
           file = "/var/lib/finish-setup-test/key";
           where = "the kit";
         };
+        # A login: its user name shown, the password copied.
+        backup-login = config.lib.finish-setup.backup {
+          description = "the test admin's login";
+          file = "/var/lib/finish-setup-test/admin-pass";
+          userFile = "/var/lib/finish-setup-test/admin-user";
+          where = "your password manager";
+        };
         token = config.lib.finish-setup.secret {
           description = "the test token";
           file = "/var/lib/finish-setup-test/token";
@@ -99,6 +106,18 @@ pkgs.testers.runNixOSTest {
     machine.succeed("echo AGE-SECRET-KEY-1OTHER > /var/lib/finish-setup-test/key")
     assert "changed since it was last backed up" in machine.succeed(env + "finish-setup --list < /dev/null || true")
     machine.succeed("rm /var/lib/finish-setup-test/key")
+
+    # A login: the user name shown, the password copied and never shown; a
+    # new user name makes it needed again.
+    machine.succeed("echo admin > /var/lib/finish-setup-test/admin-user; echo PASSWORD5678 > /var/lib/finish-setup-test/admin-pass")
+    _, out = machine.execute("printf 'y\\n' | script -qec '" + env + "finish-setup backup-login' /dev/null")
+    print(out)
+    assert "User name: admin" in out and "ends …5678" in out, out
+    assert "PASSWORD5678" not in out, "the password was shown"
+    assert "backup-login" not in machine.succeed(env + "finish-setup --list < /dev/null || true")
+    machine.succeed("echo root > /var/lib/finish-setup-test/admin-user")
+    assert "backup-login" in machine.succeed(env + "finish-setup --list < /dev/null || true")
+    machine.succeed("rm /var/lib/finish-setup-test/admin-*")
 
     # Only the broken check left: exit 3.
     status, out = machine.execute(env + "finish-setup --list < /dev/null")

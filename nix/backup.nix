@@ -8,6 +8,10 @@
 #     where = "the password manager's \"hosts\" entry";
 #   };
 #
+# A login people sign in with (an app's admin) is the same, with `userFile`:
+# its user name is shown, not secret, and the password copied; a change to
+# either makes the step needed again.
+#
 # The run copies the file to the clipboard, never to the screen unless asked:
 # only its last characters and a fingerprint are shown, to check the paste.
 # Once the person says it is stored, the clipboard is emptied and the file's
@@ -29,6 +33,8 @@
   description,
   file,
   where ? null,
+  # A login's user name: shown, and part of what is recorded.
+  userFile ? null,
   details ? "",
   after ? [ ],
 }:
@@ -38,6 +44,13 @@ let
   # One record per file path, whatever the step is called.
   record = "${stateDir}/${builtins.hashString "sha256" file}";
   coreutils = "${pkgs.coreutils}/bin";
+  # The fingerprint: of the user name and the secret, for a login.
+  fingerprint = ''
+    sum=$({ ${
+      lib.optionalString (userFile != null) "${coreutils}/cat ${q userFile} 2>/dev/null; "
+    }${coreutils}/cat ${q file}; } \
+      | ${coreutils}/sha256sum | ${coreutils}/cut -d' ' -f1)
+  '';
 in
 {
   description = "Back up ${description} (${file}).";
@@ -51,7 +64,7 @@ in
   check = ''
     [ -e ${q file} ] || exit 0
     [ -r ${q file} ] || { echo ${q "${file} cannot be read here."}; exit 1; }
-    sum=$(${coreutils}/sha256sum < ${q file} | ${coreutils}/cut -d' ' -f1)
+    ${fingerprint}
     if [ "$(${coreutils}/cat ${q record} 2>/dev/null)" != "$sum" ]; then
       if [ -e ${q record} ]; then
         echo ${q "${file} changed since it was last backed up."}
@@ -63,7 +76,7 @@ in
   '';
   run = ''
     f=${q file}
-    sum=$(${coreutils}/sha256sum < "$f" | ${coreutils}/cut -d' ' -f1)
+    ${fingerprint}
     tail=$(${coreutils}/tr -d '\n' < "$f" | ${coreutils}/tail -c 4)
 
     # stdin to the clipboard; fails when there is none to reach.
@@ -87,6 +100,9 @@ in
       fi
     }
 
+    ${lib.optionalString (userFile != null) ''
+      echo "User name: $(${coreutils}/head -n1 ${q userFile})"
+    ''}
     if copy < "$f"; then
       echo "Copied to the clipboard: it ends …$tail (SHA-256 ''${sum:0:12})."
     else
