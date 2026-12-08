@@ -39,6 +39,8 @@ system.
 - [Getting started](#getting-started)
 - [Writing steps](#writing-steps)
 - [Recipes](#recipes)
+- [Secrets](#secrets)
+- [Backing up keys made on the machine](#backing-up-keys-made-on-the-machine)
 - [After a switch](#after-a-switch)
 - [The command](#the-command)
 - [Reference](#reference)
@@ -236,6 +238,87 @@ finish-setup.steps = lib.mapAttrs' (name: i:
   }) config.services.myThing.instances;
 ```
 
+## Secrets
+
+A configuration often needs a secret it cannot build in: a password file, an
+API token, a key. finish-setup does not know your secrets manager (sops-nix,
+agenix, a Vault agent, a file placed by hand), and neither should your
+modules. A secret is a step like any other, for the file it must end up in,
+declared by the module that needs it, beside the option that points to it:
+
+```nix
+{ config, lib, ... }:
+let
+  cfg = config.services.myBackup;
+in
+{
+  finish-setup.steps.my-backup-password = config.lib.finish-setup.secret {
+    description = "the backup repository's password";
+    file = cfg.passwordFile;          # e.g. /run/secrets/backup/password
+  };
+  # The service waits for it rather than failing.
+  systemd.services.my-backup.unitConfig.ConditionFileNotEmpty = cfg.passwordFile;
+}
+```
+
+While the file is missing or empty, the step is needed: "Provide the backup
+repository's password (/run/secrets/…)". It shows its instructions, waits
+for Enter, and checks again. `config.lib.finish-setup.secret` takes
+`description` and `file`, and optionally `details`, `instructions` and
+`after`.
+
+**How to provide it** is the machine's to say, since only the machine knows
+its secrets manager. The module's instructions only name the file (at
+`mkDefault` priority), and the machine's configuration replaces them:
+
+```nix
+# In the machine's configuration (sops-nix here):
+finish-setup.steps.my-backup-password.instructions = ''
+  Add backup/password to machines/box/secrets.yaml
+  (`sops machines/box/secrets.yaml`), then rebuild.
+'';
+```
+
+**Secrets managers that check at build time** (sops-nix fails the
+activation on a key its vault lacks) are the machine's concern too: it
+declares only the secrets its vault has, and the step still says what is
+missing, since the file is not there.
+
+A step that needs the secret can wait for it: `after = [
+"my-backup-password" ]`.
+
+## Backing up keys made on the machine
+
+Some secrets are made on the machine and exist nowhere else: a host's age
+or SSH key, a WireGuard key, a disk's key file. Each needs backing up once,
+and again whenever it changes:
+
+```nix
+finish-setup.steps.backup-host-key = config.lib.finish-setup.backup {
+  description = "this host's sops key";
+  file = "/var/lib/sops-nix/key.txt";
+  where = "the password manager's \"hosts\" entry";   # optional
+};
+```
+
+The step copies the file **to the clipboard, not to the screen**: only its
+last four characters and a short fingerprint are shown, to check the paste.
+`s` shows it instead, if no clipboard can be reached, and clears the screen
+afterwards. Once you answer that it is stored, the clipboard is emptied
+again.
+
+The clipboard, in order: macOS's (`pbcopy`, the logged-in user's even when
+run as root); a desktop session's (`wl-copy`, `xclip`); and otherwise the
+terminal's, by OSC 52, which reaches the clipboard of the computer you sit
+at, over SSH too. Ghostty, iTerm2, kitty, WezTerm and foot take it; tmux
+with `set-clipboard on`.
+
+Whether a key was backed up cannot be seen on the machine, so this is the
+one step that keeps a record: on your "yes", the file's SHA-256 (never the
+secret) in `/var/lib/finish-setup/backed-up/` (a user's:
+`~/.local/state/finish-setup/backed-up/`). A new key has another hash, so
+the step is needed again. A missing file needs no backup.
+
 ## After a switch
 
 `finish-setup.afterSwitch`:
@@ -310,6 +393,8 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `finish-setup.afterSwitch` | home-manager | `"list"` or `"none"`, standalone only |
 | `finish-setup.package` | system | the command, read-only |
 | `config.lib.finish-setup.checks` | all | the check helpers |
+| `config.lib.finish-setup.secret { description; file; … }` | all | a step for a secret file |
+| `config.lib.finish-setup.backup { description; file; where?; … }` | all | a step to back up a key made on the machine |
 
 ### Flake outputs
 
@@ -318,6 +403,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `nixosModules.default`, `darwinModules.default` | the system module (the same one) |
 | `homeModules.default` (also `homeManagerModules.default`) | the home-manager module |
 | `lib.mkChecks { inherit lib pkgs; }` | the check helpers, outside the modules |
+| `lib.mkSecret { inherit lib; } { description; file; }` | a secret's step, outside the modules |
 | `lib.mkCommand { inherit lib pkgs; } { groups = [ { user; steps; } ]; }` | the command from steps, without a module |
 | `lib.mkStepType { inherit lib; }` | the step type, for options of your own |
 | `templates.default` | a NixOS flake with example steps |

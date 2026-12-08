@@ -12,6 +12,7 @@
 let
   cfg = config.finish-setup;
   isDarwin = options ? launchd;
+  sourcesOf = import ../nix/sources.nix { inherit lib; };
 
   # Every user's steps from home-manager, where a system has it.
   hmUsers = if options ? home-manager then config.home-manager.users else { };
@@ -22,7 +23,7 @@ let
       {
         user = "root";
         inherit (cfg) steps;
-        sources = import ../nix/sources.nix { inherit lib; } options.finish-setup.steps;
+        sources = sourcesOf options.finish-setup.steps;
       }
     ]
     ++ lib.mapAttrsToList (_: u: {
@@ -77,6 +78,13 @@ in
     {
       # Helpers for a step's check (../nix/checks.nix).
       lib.finish-setup.checks = import ../nix/checks.nix { inherit lib pkgs; };
+      # A step for a secret the machine needs (../nix/secrets.nix).
+      lib.finish-setup.secret = import ../nix/secrets.nix { inherit lib; };
+      # A step for backing up a secret made on the machine (../nix/backup.nix).
+      lib.finish-setup.backup = import ../nix/backup.nix {
+        inherit lib pkgs;
+        stateDir = "/var/lib/finish-setup/backed-up";
+      };
       environment.systemPackages = [ command ];
       assertions = [
         {

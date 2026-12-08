@@ -34,6 +34,13 @@
         # The check helpers: `mkChecks { inherit lib pkgs; }` (in the
         # modules: `config.lib.finish-setup.checks`).
         mkChecks = import ./nix/checks.nix;
+        # A step for a secret file: `mkSecret { inherit lib; } { description;
+        # file; }` (in the modules: `config.lib.finish-setup.secret`).
+        mkSecret = import ./nix/secrets.nix;
+        # A step to back up a key made on the machine: `mkBackup { inherit
+        # lib pkgs; stateDir; } { description; file; where; }` (in the
+        # modules: `config.lib.finish-setup.backup`).
+        mkBackup = import ./nix/backup.nix;
       };
 
       templates.default = {

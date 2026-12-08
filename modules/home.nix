@@ -16,6 +16,7 @@
 let
   cfg = config.finish-setup;
   standalone = osConfig == null || !(osConfig ? finish-setup);
+  sourcesOf = import ../nix/sources.nix { inherit lib; };
   command = import ../nix/command.nix { inherit lib pkgs; } {
     groups = [
       {
@@ -55,13 +56,22 @@ in
       type = lib.types.attrsOf lib.types.str;
       internal = true;
       readOnly = true;
-      default = import ../nix/sources.nix { inherit lib; } options.finish-setup.steps;
+      default = sourcesOf options.finish-setup.steps;
     };
   };
 
   config = lib.mkMerge [
     # Helpers for a step's check (../nix/checks.nix).
-    { lib.finish-setup.checks = import ../nix/checks.nix { inherit lib pkgs; }; }
+    {
+      lib.finish-setup.checks = import ../nix/checks.nix { inherit lib pkgs; };
+      # A step for a secret the machine needs (../nix/secrets.nix).
+      lib.finish-setup.secret = import ../nix/secrets.nix { inherit lib; };
+      # A step for backing up a secret made on the machine (../nix/backup.nix).
+      lib.finish-setup.backup = import ../nix/backup.nix {
+        inherit lib pkgs;
+        stateDir = "${config.xdg.stateHome}/finish-setup/backed-up";
+      };
+    }
 
     (lib.mkIf (standalone && cfg.steps != { }) {
       home.packages = [ command ];

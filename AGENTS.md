@@ -21,6 +21,8 @@ them and walks a person through the needed ones. It began as
 | `nix/step.nix` | the step type (`lib.mkStepType`) |
 | `nix/command.nix` | builds the command from groups of steps (`lib.mkCommand`): the `step` lines, ordering by `after`, PATH, `as_user` |
 | `nix/checks.nix` | the check helpers (`config.lib.finish-setup.checks`, `lib.mkChecks`) |
+| `nix/backup.nix` | `config.lib.finish-setup.backup`: a step to back up a key made on the machine (clipboard, OSC 52) |
+| `nix/secrets.nix` | `config.lib.finish-setup.secret`: a step for a secret file on the machine |
 | `nix/sources.nix` | each step's defining file, from the option's definitions |
 | `finish-setup.sh` | the command's body: checks, checklist (fzf), walk, `--list`, `--json` |
 | `tests/` | `ui.py`/`ui.nix` (the checklist in a terminal emulator), `nixos.nix` (VM test), `checks.nix` (helpers), `steps.nix` (the steps the tests share) |
@@ -46,8 +48,18 @@ shown), `--json`, the tests, README.
 
 - **A check exits 0 (done) or 1 (needed)**; anything else or 60 s is
   *broken*. The helpers in `nix/checks.nix` must only ever exit 0 or 1.
-- **Nothing is recorded.** No state files or stamps: the check is the only
-  record. Proposals that need memory (snoozing) are the owner's call.
+- **No secrets manager.** A secret is a file that must exist on the
+  machine; how it gets there (sops-nix, agenix, a person) is the importing
+  configuration's, through `instructions`. Nothing here reads a vault or
+  depends on a manager's modules.
+- **Nothing is recorded**, with one exception: no state files or stamps,
+  the check is the only record. The exception is `backup` (nix/backup.nix):
+  that a secret was backed up cannot be seen on the machine, so on the
+  person's "yes" it keeps the file's SHA-256, never the secret. Other
+  proposals that need memory (snoozing) are the owner's call.
+- **Secrets are never shown unasked.** `backup` copies to the clipboard and
+  shows the last four characters and a fingerprint; the screen only on `s`,
+  cleared afterwards; the clipboard emptied after.
 - **`--list` text** is read by programs today (the owner's host-ops relays
   it to an agent): keep its shape; new consumers should use `--json`.
 - **`--json` fields** are an interface: add fields, never rename or drop.
@@ -58,7 +70,7 @@ shown), `--json`, the tests, README.
 - **NixOS cannot `afterSwitch = "run"`** (activation has no terminal); the
   assertion stays.
 - **Option paths**: `finish-setup.steps`, `finish-setup.afterSwitch`,
-  `finish-setup.package`, `config.lib.finish-setup.checks`. Renaming one
+  `finish-setup.package`, `config.lib.finish-setup.{checks,secret,backup}`. Renaming one
   needs `lib.mkRenamedOptionModule` and a README note.
 
 ## Conventions
@@ -87,7 +99,9 @@ nix flake check                             # all of them
   (`ESC[6n`), which a real terminal does. Any change to the checklist's
   look or keys needs it updated.
 - `nixos` covers `--list`, `--json`, named runs, `after` waiting, a step
-  without `run`, exit 3, and the list a switch prints.
+  without `run`, a secret's step, a backup (copied by OSC 52, never
+  shown, recorded by hash, needed again on change), exit 3, and the list a
+  switch prints.
 - Change the template? Evaluate it: in `templates/default`, `nix eval
   .#nixosConfigurations.example.config.system.build.toplevel.drvPath
   --override-input finish-setup path:../.. --no-write-lock-file`.
