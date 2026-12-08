@@ -190,7 +190,7 @@ row() {
   esac
   # The state's text is 4, 6 or 12 columns wide, its colour none.
   case ${S_state[i]} in ok) pad=8 ;; needed) pad=6 ;; broken) pad=0 ;; esac
-  printf '%s%-*s  %s%*s  %s%s%s' "$mark" "$width" "${S_label[i]}" "$st" "$pad" '' "$dim" "${S_src[i]:-?}" "$off"
+  printf '%s%-*s  %s%*s  %s%s%s' "$mark" "$width" "${S_label[i]}" "$st" "$pad" '' "$dim" "${S_src[i]}" "$off"
 }
 
 # The static checklist (--list --all): [x] done, [ ] needed, [!] broken; what
@@ -235,7 +235,7 @@ if [ "$mode" = list ]; then
       printf '%sSetup steps still needed%s (run `%sfinish-setup`):\n' "$bold" "$off" "$([ "$me" = root ] && echo 'sudo ')"
       for ((i = 1; i <= total; i++)); do
         [ "${S_state[i]}" = needed ] || continue
-        printf '  %s: %s %s(%s)%s\n' "${S_label[i]}" "${S_desc[i]}" "$dim" "${S_src[i]:-?}" "$off"
+        printf '  %s: %s%s\n' "${S_label[i]}" "${S_desc[i]}" "${S_src[i]:+ $dim(${S_src[i]})$off}"
         [ -z "${S_out[i]}" ] || printf '%s%s%s\n' "$dim" "$(printf '%s\n' "${S_out[i]}" | indent 4)" "$off"
       done
     fi
@@ -243,7 +243,7 @@ if [ "$mode" = list ]; then
       printf '%sSetup checks that failed%s (the check needs fixing; the step is not offered):\n' "$bold$red" "$off"
       for ((i = 1; i <= total; i++)); do
         [ "${S_state[i]}" = broken ] || continue
-        printf '  %s: %s (%s)\n' "${S_label[i]}" "${S_desc[i]}" "${S_src[i]:-?}"
+        printf '  %s: %s%s\n' "${S_label[i]}" "${S_desc[i]}" "${S_src[i]:+ (${S_src[i]})}"
         printf '%s\n' "${S_out[i]}" | indent 4
       done
     fi
@@ -272,7 +272,7 @@ else
     printf '%sChecks that failed%s (the check needs fixing; not offered):\n' "$bold$red" "$off"
     for ((i = 1; i <= total; i++)); do
       [ "${S_state[i]}" = broken ] || continue
-      printf '  %s  %s%s%s\n' "${S_label[i]}" "$dim" "${S_src[i]:-?}" "$off"
+      printf '  %s  %s%s%s\n' "${S_label[i]}" "$dim" "${S_src[i]}" "$off"
       printf '%s\n' "${S_out[i]}" | indent 3 "      "
     done
   fi
@@ -306,7 +306,7 @@ else
       [ -z "${S_details[i]}" ] || printf '\n%s\n' "${S_details[i]}"
       w=$(waits_for "$i")
       [ -z "$w" ] || printf '\n%sWaits for%s %s: it runs once that is done.\n' "$yellow" "$off" "$w"
-      printf '\n%sDefined in%s %s\n' "$dim" "$off" "${S_src[i]:-(unknown)}"
+      [ -z "${S_src[i]}" ] || printf '\n%sDefined in%s %s\n' "$dim" "$off" "${S_src[i]}"
     } > "$previews/$i"
   done
   hidden=''
@@ -351,7 +351,7 @@ for i in "${picked[@]}"; do
       continue
     fi
   fi
-  printf '\n%s━━ (%d/%d) %s%s  %s%s%s\n' "$bold$cyan" "$k" "${#picked[@]}" "$l" "$off" "$dim" "${S_src[i]:-?}" "$off"
+  printf '\n%s━━ (%d/%d) %s%s  %s%s%s\n' "$bold$cyan" "$k" "${#picked[@]}" "$l" "$off" "$dim" "${S_src[i]}" "$off"
   w=$(waits_for "$i")
   if [ -n "$w" ] && [ "${S_state[i]}" != broken ]; then
     later_steps+=("$l")

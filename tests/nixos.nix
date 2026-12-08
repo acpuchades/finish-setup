@@ -41,15 +41,17 @@ pkgs.testers.runNixOSTest {
         assert s in states, s
 
     # A step waits while one it comes after is still needed.
-    status, out = machine.execute("script -qec '" + env + "finish-setup needed-c' /dev/null")
+    status, out = machine.execute("script -qec '" + env + "finish-setup needed-c' /dev/null < /dev/null")
     print(out)
     assert "waits for needed-a" in out, out
     machine.fail("test -e /var/lib/finish-setup-test/c")
 
+    # (script copies its own input to the command: given the test driver's,
+    # which never ends, it waits on it after the command exits.)
     # Named steps run without the checklist (a terminal is needed: script),
     # in order: needed-c after needed-a. The broken check stays: exit 3
     # once nothing else is needed.
-    machine.execute("script -qec '" + env + "finish-setup needed-c needed-b needed-a' /dev/null")
+    machine.execute("script -qec '" + env + "finish-setup needed-c needed-b needed-a' /dev/null < /dev/null")
     machine.succeed("test -e /var/lib/finish-setup-test/a -a -e /var/lib/finish-setup-test/b -a -e /var/lib/finish-setup-test/c")
 
     # A step without `run`: its instructions, then Enter; still needed.
@@ -62,9 +64,10 @@ pkgs.testers.runNixOSTest {
     status, out = machine.execute(env + "finish-setup --list < /dev/null")
     assert status == 3, (status, out)
 
-    # A switch lists what is pending.
+    # A switch lists what is pending: the activation a switch runs (test
+    # VMs have no switch-to-configuration), as `test` does.
     machine.succeed("rm /var/lib/finish-setup-test/a")
-    out = machine.succeed("FINISH_SETUP_TEST=/var/lib/finish-setup-test /run/current-system/bin/switch-to-configuration test 2>&1")
+    out = machine.succeed("FINISH_SETUP_TEST=/var/lib/finish-setup-test NIXOS_ACTION=test /run/current-system/activate 2>&1")
     print(out)
     assert "needed-a" in out
   '';
