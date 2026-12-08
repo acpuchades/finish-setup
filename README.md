@@ -1,0 +1,337 @@
+# finish-setup
+
+Some setup a Nix rebuild cannot do alone: a login, a key installed on
+another machine, an approval in System Settings, a firmware menu, a TPM
+enrolment, a reboot you time. These usually end up in a README checklist,
+and nobody remembers which are done on which machine, or which a new module
+added.
+
+finish-setup makes each one a declared **step**: a **check** that says
+whether it is still needed (and why), and how to do it. After a switch, and
+whenever you run `finish-setup`, every check is asked again, and the steps
+still needed come up as a checklist:
+
+```
+  Setup steps on homeserver: 3 needed · 6 done, hidden (--all shows them)
+  Space marks · ↑/↓ moves · Enter does the marked ones · Esc or q: none
+──────────────────────────────────────────────────────────────────────────
+▶✓ firmware                needed        modules/server-maintenance
+▌✓ postgresql-collations   needed        modules/server-maintenance
+▌✓ tpm-root                needed        machines/homeserver/disk-encryption.nix
+╭─────────────────────────────────────────────────────────────────────────╮
+│ Flash the firmware updates fwupd knows of (at the box: it may reboot).  │
+│                                                                         │
+│ Why it is needed:                                                       │
+│ Firmware updates waiting:                                               │
+│ Samsung SSD 990 PRO 2TB: 4B2QJXD7 -> 7B2QJXD7                           │
+│                                                                         │
+│ Defined in modules/server-maintenance                                   │
+╰─────────────────────────────────────────────────────────────────────────╯
+```
+
+Nothing is recorded: the check is the only record. A step is never asked
+for again once done, and comes back if it comes undone (a lapsed login, a
+reset firmware, a new version of what it installs).
+
+It works with NixOS, nix-darwin and home-manager, standalone or under a
+system.
+
+- [Getting started](#getting-started)
+- [Writing steps](#writing-steps)
+- [Recipes](#recipes)
+- [After a switch](#after-a-switch)
+- [The command](#the-command)
+- [Reference](#reference)
+
+## Getting started
+
+A new flake with an example:
+
+```
+nix flake init -t github:acpuchades/finish-setup
+```
+
+Or add it to yours:
+
+```nix
+{
+  inputs.finish-setup.url = "github:acpuchades/finish-setup";
+  inputs.finish-setup.inputs.nixpkgs.follows = "nixpkgs";
+
+  outputs = { nixpkgs, finish-setup, ... }: {
+    nixosConfigurations.box = nixpkgs.lib.nixosSystem {
+      modules = [
+        finish-setup.nixosModules.default
+        ./configuration.nix
+      ];
+    };
+  };
+}
+```
+
+| You use | Import |
+|---|---|
+| NixOS | `finish-setup.nixosModules.default` |
+| nix-darwin | `finish-setup.darwinModules.default` |
+| home-manager (a user's own steps) | `finish-setup.homeModules.default` |
+
+Importing it is harmless: with no steps declared it does nothing but install
+the command. A module of yours that declares steps can import it itself;
+importing it twice is fine.
+
+## Writing steps
+
+A step lives beside what needs it, in any module:
+
+```nix
+{ config, pkgs, ... }:
+let
+  inherit (config.lib.finish-setup) checks;
+in
+{
+  finish-setup.steps.tailscale-login = {
+    description = "Log this machine in to the tailnet (a browser login).";
+    check = checks.command "${pkgs.tailscale}/bin/tailscale status" "Not logged in to the tailnet.";
+    run = "${pkgs.tailscale}/bin/tailscale up";
+  };
+}
+```
+
+Three things make a step:
+
+1. **`description`**: one line, what it does and what it asks of you. It is
+   the step's title everywhere.
+2. **`check`**: shell that exits **0** when the step is not needed and **1**
+   when it is, printing why. That output is what the checklist shows as
+   "Why it is needed", so make it say something useful.
+3. **How to do it**: either **`run`**, shell run on your terminal (it may
+   prompt, open an app, wait for you), or, for something done by hand,
+   **`instructions`**: shown, then it waits for Enter.
+
+Either way the check is asked again afterwards: that, not the run's exit
+status, decides whether the step is done.
+
+Optional:
+
+- **`details`**: more about it, for whoever decides whether to run it now:
+  why it is needed, what it changes, what to have at hand. Shown in the
+  checklist's pane and before it runs.
+- **`after`**: steps this one comes after. It is listed after them, and
+  while one of them is still needed it waits instead of running. Steps are
+  otherwise in name order.
+
+### Check helpers
+
+`config.lib.finish-setup.checks` (in the NixOS, nix-darwin and home-manager
+modules) builds checks that always exit 0 or 1 and say why:
+
+| Helper | Done when |
+|---|---|
+| `checks.file "/path"` | the file exists and is not empty |
+| `checks.command "cmd" "why"` | the command succeeds (else needed, saying `why`) |
+| `checks.unit "name.service"` | the systemd unit is active |
+| `checks.reachable "host" port` | something answers on host:port within 5 s |
+| `checks.all [ c1 c2 … ]` | every check passes; the first that does not says why |
+| `checks.onlyIf cond check` | `cond` fails (the step does not apply here), or `check` passes |
+
+### The rules a check keeps
+
+- **0 or 1, nothing else.** Any other exit status, or taking over 60
+  seconds, marks the check as *broken*: the step is listed apart and never
+  offered, so a bug in a check is not mistaken for work to do. A check whose
+  last command may exit otherwise (`jq -e`, `curl`, `grep` on a missing
+  file, a program not installed) ends in `|| exit 1`. The helpers do this
+  for you.
+- **Can't tell? Done.** A state the check cannot tell from here (the server
+  is out of reach, the machine is not at home) counts as done, so a switch
+  away from home asks nothing it cannot finish. `checks.onlyIf` is for that.
+- **Quick and quiet.** It runs on every switch: no prompts, no changes, no
+  long downloads. Its output is shown only while the step is needed.
+
+## Recipes
+
+**A login** (a command that logs in):
+
+```nix
+finish-setup.steps.gh-login = {
+  description = "Log the GitHub CLI in (a browser login).";
+  check = checks.command "gh auth status" "gh is not logged in.";
+  run = "gh auth login --web";
+};
+```
+
+**Something done by hand elsewhere** (a key on a router, a DNS record):
+
+```nix
+finish-setup.steps.wireguard-peer = {
+  description = "Add this machine as a WireGuard peer on the router.";
+  # Shown as written (not run): run `wg pubkey` yourself, or make it a `run`
+  # that prints the key and waits.
+  instructions = ''
+    On the router, add a peer with this machine's public key
+    (`sudo wg pubkey < /var/lib/wireguard/key`) and allowed IPs 10.0.1.32/32.
+  '';
+  check = checks.command "wg show wg0 latest-handshakes | awk '$2 > 0 { ok = 1 } END { exit !ok }'"
+    "No handshake with the router yet.";
+};
+```
+
+**An approval in a settings app** (macOS, home-manager):
+
+```nix
+finish-setup.steps.full-disk-access = {
+  description = "Give restic Full Disk Access, for the backup.";
+  details = "System Settings → Privacy & Security → Full Disk Access; add the restic shown.";
+  check = checks.file "${config.xdg.stateHome}/backup/full-disk-access";
+  run = ''
+    open "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    read -r -p "Granted? [y/N] " a
+    case $a in y*) mkdir -p ${config.xdg.stateHome}/backup && touch ${config.xdg.stateHome}/backup/full-disk-access ;; esac
+  '';
+};
+```
+
+**One after another** (Secure Boot first, then bind the disk to the TPM):
+
+```nix
+finish-setup.steps.tpm-root = {
+  description = "Bind the root's unlock to the TPM again (asks for its passphrase).";
+  after = [ "secure-boot" ];
+  check = "…";
+  run = "systemd-cryptenroll --wipe-slot=tpm2 --tpm2-device=auto --tpm2-pcrs=7 /dev/nvme0n1p2";
+};
+```
+
+**Only some machines, or only when reachable**:
+
+```nix
+check = checks.onlyIf (checks.reachable "backup.lan" 443)
+  (checks.command "restic snapshots" "The backup repository does not exist yet.");
+```
+
+**A reboot you time** (checks that change nothing, then ask):
+
+```nix
+finish-setup.steps.reboot = {
+  description = "Reboot into the newer kernel.";
+  check = ''
+    [ "$(readlink /run/booted-system/kernel)" = "$(readlink /run/current-system/kernel)" ] \
+      || { echo "The running kernel is not the current system's."; exit 1; }
+  '';
+  run = ''
+    read -r -p "Reboot now? [y/N] " a
+    case $a in y*) systemctl reboot ;; esac
+  '';
+};
+```
+
+**A module that builds steps**, for example one per instance:
+
+```nix
+finish-setup.steps = lib.mapAttrs' (name: i:
+  lib.nameValuePair "${name}-login" {
+    description = "Log ${name} in.";
+    check = checks.file "/var/lib/${name}/credentials";
+    run = "${i.package}/bin/${name} login";
+  }) config.services.myThing.instances;
+```
+
+## After a switch
+
+`finish-setup.afterSwitch`:
+
+- **nix-darwin**, `"run"` (the default): darwin-rebuild activates on your
+  terminal, so the checklist comes up at the end of every switch that left
+  something needed, and nothing is said otherwise.
+- **NixOS**, `"list"` (the default): nixos-rebuild activates in a detached
+  unit, with no terminal and before the services restart, so it can only
+  list what is needed; `sudo finish-setup` then does it.
+- `"none"`: neither.
+
+home-manager on its own lists what is needed after `home-manager switch`
+(`finish-setup.afterSwitch` there: `"list"` or `"none"`).
+
+## The command
+
+```
+finish-setup               the checklist: the needed steps, all marked
+finish-setup --all         with the done ones too, unmarked (marked: run again)
+finish-setup <name>…       run those steps now, without the checklist
+finish-setup --list        list the needed and the broken, with why
+finish-setup --list --all  every step: [x] done, [ ] needed, [!] broken
+finish-setup --json        every step as JSON, for programs
+```
+
+In the checklist: Space marks or unmarks the highlighted step, ↑/↓ move,
+Enter runs the marked ones in turn, Esc or `q` runs none. The pane below
+says what the highlighted step does, why it is needed, and where it is
+defined. Steps whose check is broken are listed above it and never offered.
+
+While steps run: each shows what it does and why first. Ctrl-C stops the
+running step and asks whether to go on with the rest. A step whose `after`
+are still needed waits. A step an earlier one settled is skipped.
+
+As root it covers the system's steps and every home-manager user's (each run
+as that user); as a user, your own. Without a terminal (a script, a
+service) it lists instead of asking. `NO_COLOR` turns colours off.
+
+**Exit status**: 0 nothing needed; 1 a step is still needed (or the walk
+stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
+
+**`--json`**:
+
+```json
+{ "host": "box",
+  "steps": [ { "name": "tailscale-login", "user": "root", "state": "needed",
+               "description": "…", "details": "…", "source": "modules/vpn.nix",
+               "output": "Not logged in to the tailnet.", "after": [] } ] }
+```
+
+`state` is `ok`, `needed` or `broken`; `output` is what the check printed.
+
+## Reference
+
+### `finish-setup.steps.<name>`
+
+| Option | Type | Default | |
+|---|---|---|---|
+| `description` | string | — | One line: what it does and asks of you. |
+| `details` | lines | `""` | More: why, what changes, what to have at hand. |
+| `check` | lines | — | Shell; exit 0 not needed, 1 needed (printing why). |
+| `run` | null or lines | `null` | Shell, on your terminal, under `set -eu`. |
+| `instructions` | lines | `""` | Without `run`: what to do by hand; then Enter. |
+| `after` | list of names | `[ ]` | Steps it comes after, and waits for. |
+
+### Other options
+
+| Option | Where | |
+|---|---|---|
+| `finish-setup.afterSwitch` | system | `"run"` (darwin), `"list"` (NixOS), `"none"` |
+| `finish-setup.afterSwitch` | home-manager | `"list"` or `"none"`, standalone only |
+| `finish-setup.package` | system | the command, read-only |
+| `config.lib.finish-setup.checks` | all | the check helpers |
+
+### Flake outputs
+
+| Output | |
+|---|---|
+| `nixosModules.default`, `darwinModules.default` | the system module (the same one) |
+| `homeModules.default` (also `homeManagerModules.default`) | the home-manager module |
+| `lib.mkChecks { inherit lib pkgs; }` | the check helpers, outside the modules |
+| `lib.mkCommand { inherit lib pkgs; } { groups = [ { user; steps; } ]; }` | the command from steps, without a module |
+| `lib.mkStepType { inherit lib; }` | the step type, for options of your own |
+| `templates.default` | a NixOS flake with example steps |
+| `checks.<system>.{ui,helpers,shellcheck,nixos}` | the tests (`nix flake check`) |
+
+## Similar tools
+
+Activation scripts (NixOS `system.activationScripts`, home-manager
+`home.activation`) run on every switch without a terminal. Module
+`warnings` say something at build time but cannot look at the running
+machine. `systemd-firstboot` asks a fixed set of first-boot questions.
+finish-setup sits after them all: checks of the live machine, asked every
+switch, and a guided way through what they find.
+
+## Licence
+
+MIT.

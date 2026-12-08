@@ -1,0 +1,101 @@
+# AGENTS.md
+
+Guidance for coding agents (and people) changing this repository. Users'
+documentation is README.md; keep both current with every change.
+
+## What this is
+
+A Nix flake: NixOS, nix-darwin and home-manager modules where other
+configurations declare **steps** (`finish-setup.steps.<name>`: a `check`
+and a `run` or `instructions`), and the `finish-setup` command that checks
+them and walks a person through the needed ones. It began as
+`modules/finish-setup` in the owner's nix-config, its first consumer.
+
+## Layout
+
+| Path | |
+|---|---|
+| `flake.nix` | outputs: the modules, `lib`, `templates`, `checks`, `formatter` |
+| `modules/system.nix` | the NixOS and nix-darwin module (one file: `options ? launchd` tells them apart) |
+| `modules/home.nix` | the home-manager module; standalone it installs its own command |
+| `nix/step.nix` | the step type (`lib.mkStepType`) |
+| `nix/command.nix` | builds the command from groups of steps (`lib.mkCommand`): the `step` lines, ordering by `after`, PATH, `as_user` |
+| `nix/checks.nix` | the check helpers (`config.lib.finish-setup.checks`, `lib.mkChecks`) |
+| `nix/sources.nix` | each step's defining file, from the option's definitions |
+| `finish-setup.sh` | the command's body: checks, checklist (fzf), walk, `--list`, `--json` |
+| `tests/` | `ui.py`/`ui.nix` (the checklist in a terminal emulator), `nixos.nix` (VM test), `checks.nix` (helpers), `steps.nix` (the steps the tests share) |
+| `templates/default` | `nix flake init -t` example |
+
+## How the pieces meet
+
+`nix/command.nix` writes, in front of `finish-setup.sh`, a function
+`all_steps` with one line per step:
+
+```
+step <user> <name> <description> <details> <source> <after…> <check-script> <run-script>
+```
+
+`finish-setup.sh` defines `step` to collect them into `S_*` arrays (index
+1..total). Adding a field to a step means: `nix/step.nix` (the option),
+`nix/command.nix` (the `step` line, with a default for raw steps given to
+`mkCommand`, which skip the module's defaults: `s.x or …`),
+`finish-setup.sh` (`step()`'s positional arguments, and wherever it is
+shown), `--json`, the tests, README.
+
+## Contracts: do not break them silently
+
+- **A check exits 0 (done) or 1 (needed)**; anything else or 60 s is
+  *broken*. The helpers in `nix/checks.nix` must only ever exit 0 or 1.
+- **Nothing is recorded.** No state files or stamps: the check is the only
+  record. Proposals that need memory (snoozing) are the owner's call.
+- **`--list` text** is read by programs today (the owner's host-ops relays
+  it to an agent): keep its shape; new consumers should use `--json`.
+- **`--json` fields** are an interface: add fields, never rename or drop.
+- **Exit statuses**: 0 none needed, 1 needed or stopped early, 3 only
+  broken checks, 2 usage.
+- **Without a terminal it lists**, never prompts: activation and scripts
+  run it with no tty.
+- **NixOS cannot `afterSwitch = "run"`** (activation has no terminal); the
+  assertion stays.
+- **Option paths**: `finish-setup.steps`, `finish-setup.afterSwitch`,
+  `finish-setup.package`, `config.lib.finish-setup.checks`. Renaming one
+  needs `lib.mkRenamedOptionModule` and a README note.
+
+## Conventions
+
+- `finish-setup.sh`: bash, `set -u`, shellcheck clean (`checks.shellcheck`).
+  Colours only through the `$bold`… variables (empty without a terminal or
+  with `NO_COLOR`); the progress line only on stderr.
+- Nix: `nix fmt` (nixfmt). Comments say why, in full sentences.
+- No new runtime dependencies beyond nixpkgs; tools go into the command's
+  PATH in `nix/command.nix`, by store path.
+- The modules use the importing system's `pkgs`; the flake's own `nixpkgs`
+  input is only for tests and the formatter.
+- Text the user reads (descriptions, messages, docs) is plain and short.
+
+## Testing
+
+```
+nix fmt
+nix build .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.helpers .#checks.x86_64-linux.ui
+nix build -L .#checks.x86_64-linux.nixos    # a VM; minutes without KVM
+nix flake check                             # all of them
+```
+
+- `ui` drives the real command through fzf in pyte: it waits for screen
+  text, never fixed sleeps, and answers fzf's cursor-position query
+  (`ESC[6n`), which a real terminal does. Any change to the checklist's
+  look or keys needs it updated.
+- `nixos` covers `--list`, `--json`, named runs, `after` waiting, a step
+  without `run`, exit 3, and the list a switch prints.
+- Change the template? Evaluate it: in `templates/default`, `nix eval
+  .#nixosConfigurations.example.config.system.build.toplevel.drvPath
+  --override-input finish-setup path:../.. --no-write-lock-file`.
+- Before releasing a change, evaluate a real consumer against it with
+  `--override-input finish-setup path:<this checkout>`.
+
+## Releasing
+
+Consumers track `main`. Keep it working: tests green, README and this file
+current. A breaking change to an option or the `--json` shape is a
+deliberate, documented step, never a side effect.
