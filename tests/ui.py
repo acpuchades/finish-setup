@@ -56,10 +56,10 @@ class Term:
     def text(self):
         return "\n".join(line.rstrip() for line in self.screen.display)
 
-    def wait_for(self, needle, timeout=30):
+    def wait_for(self, needle, timeout=30, count=1):
         end = time.time() + timeout
         while time.time() < end:
-            if needle in self.text():
+            if self.text().count(needle) >= count:
                 return
             if self.status is not None:
                 break
@@ -155,4 +155,5 @@ def main():
     print("ui: ok")
 
 
-main()
+if __name__ == "__main__":
+    main()

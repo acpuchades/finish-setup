@@ -23,10 +23,13 @@ in
   details ? "",
   instructions ? null,
   after ? [ ],
+  # How to provide it from here, step by step (./actions.nix), instead of
+  # the instructions.
+  actions ? [ ],
 }:
 {
   description = "Provide ${description} (${file}).";
-  inherit details after;
+  inherit details after actions;
   instructions =
     if instructions != null then
       instructions

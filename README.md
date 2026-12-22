@@ -38,6 +38,7 @@ system.
 
 - [Getting started](#getting-started)
 - [Writing steps](#writing-steps)
+- [Steps in several parts](#steps-in-several-parts)
 - [Recipes](#recipes)
 - [Secrets](#secrets)
 - [Backing up keys made on the machine](#backing-up-keys-made-on-the-machine)
@@ -108,7 +109,9 @@ Three things make a step:
    "Why it is needed", so make it say something useful.
 3. **How to do it**: either **`run`**, shell run on your terminal (it may
    prompt, open an app, wait for you), or, for something done by hand,
-   **`instructions`**: shown, then it waits for Enter.
+   **`instructions`**: shown, then it waits for Enter. For more than one
+   thing, **`actions`**: [questions, commands and things done by hand, in
+   turn](#steps-in-several-parts).
 
 Either way the check is asked again afterwards: that, not the run's exit
 status, decides whether the step is done.
@@ -119,7 +122,8 @@ Optional:
   why it is needed, what it changes, what to have at hand. Shown in the
   checklist's pane and before it runs.
 - **`after`**: steps this one comes after. It is listed after them, and
-  while one of them is still needed it waits instead of running. Steps are
+  while one of them is still needed it waits instead of running. Pick it
+  without them, and `finish-setup` offers to do them first. Steps are
   otherwise in name order.
 
 ### Check helpers
@@ -149,6 +153,130 @@ modules) builds checks that always exit 0 or 1 and say why:
   away from home asks nothing it cannot finish. `checks.onlyIf` is for that.
 - **Quick and quiet.** It runs on every switch: no prompts, no changes, no
   long downloads. Its output is shown only while the step is needed.
+
+## Steps in several parts
+
+Some steps are a small procedure: create a token on a site, put it in the
+secrets file, rebuild. Give such a step `actions`, and finish-setup leads
+through them:
+
+```nix
+{ config, ... }:
+let
+  inherit (config.lib.finish-setup) actions checks;
+in
+{
+  finish-setup.steps.api-token = {
+    description = "Give this machine its API token.";
+    check = checks.file "/run/secrets/api-token";
+    actions = [
+      (actions.open { url = "https://example.com/settings/tokens"; })
+      {
+        title = "Paste the token";
+        ask = {
+          name = "TOKEN";
+          secret = true;
+          validate = ''case $TOKEN in tok-*) ;; *) echo "A token starts with tok-."; exit 1 ;; esac'';
+        };
+      }
+      (actions.sops {
+        file = "/etc/nixos/secrets/box.yaml";
+        key = [ "api" "token" ];
+        value = "TOKEN";
+      })
+      {
+        title = "Rebuild";
+        run = "nixos-rebuild switch";
+      }
+    ];
+  };
+}
+```
+
+The whole is shown first, then each action with its place in it and what
+came of it:
+
+```
+  ○ 1. Open https://example.com/settings/tokens
+  ○ 2. Paste the token
+  ○ 3. Set api.token in /etc/nixos/secrets/box.yaml
+  ○ 4. Rebuild
+…
+▶ 2/4  Paste the token
+  (hidden) >
+  ✓ Paste the token  40 characters, not shown
+
+▶ 3/4  Set api.token in /etc/nixos/secrets/box.yaml
+      api.token has no value in /etc/nixos/secrets/box.yaml yet.
+  ✓ Set api.token in /etc/nixos/secrets/box.yaml
+
+▶ 4/4  Rebuild
+error: …
+
+  ✗ It failed (exit 1).
+  ✓ 1. Open https://example.com/settings/tokens
+  ✓ 2. Paste the token  40 characters, not shown
+  ✓ 3. Set api.token in /etc/nixos/secrets/box.yaml
+  ▶ 4. Rebuild
+  r try again · 1-3 back to that one · s skip it · l leave the step for later:
+```
+
+Nothing is cleared from the screen, so what happened can be read back
+afterwards. A step left halfway is named in the summary with where it
+stopped.
+
+Each action has a `title` and one of:
+
+- **`run`**: shell on your terminal, as a step's.
+- **`instructions`**: something done by hand; Enter goes on.
+- **`ask`**: a question. The answer is the environment variable `name` for
+  the step's later actions, whatever runs them, and is kept nowhere: not in
+  a file, not in finish-setup. `secret` hides it; `choices` (a list) and
+  `choicesFrom` (shell printing one a line: the disks here) make it a menu;
+  `default` is the answer to start from; `validate` refuses a wrong one,
+  saying why; `optional` lets it be empty.
+
+And, optionally:
+
+- **`check`**: 0 when this action is done already, 1 when not, like a
+  step's. A done one is passed over, and after the action it is asked
+  again. That is how a step left halfway goes on where it was, with nothing
+  recorded: an action without a check is done again.
+- **`when`**: 0 when the action applies on this machine, 1 when not. Then
+  **`otherwise`** says what to do elsewhere and waits for Enter; without
+  one the action is passed over. `actions.onHost [ "laptop" ]` is a `when`.
+- **`details`**: shown when its turn comes.
+
+The step's own `check` still has the last word on the whole.
+
+### Ready-made actions
+
+In `config.lib.finish-setup.actions`. They return ordinary actions: change
+one with `// { details = "…"; }`. A path may start with `~/`, the home of
+the step's user.
+
+| Action | |
+|---|---|
+| `actions.sops { file; … }` | open a sops file in your editor, or set one value in it |
+| `actions.edit { file; }` | open a file in your editor (`$VISUAL`, `$EDITOR`, else nano); give it a `check` if you can |
+| `actions.open { url; }` | show a link, and open it where there is a desktop (not as root) |
+| `actions.write { file; value; mode ? "0600"; }` | write the answer named `value` to a file |
+
+**`actions.sops`** works on a checkout of your configuration, so `file` is
+its path on the machine as a string (`"/etc/nixos/secrets/box.yaml"`), not
+a Nix path, which would be the read-only copy in the store.
+
+- `key`, the path to one value (`[ "api" "token" ]`): the action is done
+  once it has a value. Without `value`, your editor opens and the key is
+  checked after.
+- `value`, the name of an answer: sets `key` to it without an editor. The
+  file must exist; a new one is made by opening it.
+- `hosts`: the machines to do it on. On any other, or where the file is not
+  there to be changed, it says where to run what, and waits for Enter.
+- `environment`: for sops, such as
+  `{ SOPS_AGE_KEY_FILE = "/var/lib/sops-nix/key.txt"; }`. A system's steps
+  run as root, with root's keys: where the key and the checkout are yours,
+  make it a home-manager step.
 
 ## Recipes
 
@@ -242,8 +370,8 @@ finish-setup.steps = lib.mapAttrs' (name: i:
 
 A configuration often needs a secret it cannot build in: a password file, an
 API token, a key. finish-setup does not know your secrets manager (sops-nix,
-agenix, a Vault agent, a file placed by hand), and neither should your
-modules. A secret is a step like any other, for the file it must end up in,
+agenix, a Vault agent, a file placed by hand) unless you tell it, and
+neither should your modules. A secret is a step like any other, for the file it must end up in,
 declared by the module that needs it, beside the option that points to it:
 
 ```nix
@@ -264,8 +392,8 @@ in
 While the file is missing or empty, the step is needed: "Provide the backup
 repository's password (/run/secrets/…)". It shows its instructions, waits
 for Enter, and checks again. `config.lib.finish-setup.secret` takes
-`description` and `file`, and optionally `details`, `instructions` and
-`after`.
+`description` and `file`, and optionally `details`, `instructions`,
+`actions` and `after`.
 
 **How to provide it** is the machine's to say, since only the machine knows
 its secrets manager. The module's instructions only name the file (at
@@ -277,6 +405,20 @@ finish-setup.steps.my-backup-password.instructions = ''
   Add backup/password to machines/box/secrets.yaml
   (`sops machines/box/secrets.yaml`), then rebuild.
 '';
+```
+
+Or it has finish-setup do it, with [actions](#steps-in-several-parts), which
+then take the place of the instructions:
+
+```nix
+finish-setup.steps.my-backup-password.actions = [
+  (config.lib.finish-setup.actions.sops {
+    file = "/etc/nixos/machines/box/secrets.yaml";
+    key = [ "backup" "password" ];
+    environment.SOPS_AGE_KEY_FILE = "/var/lib/sops-nix/key.txt";
+  })
+  { title = "Rebuild"; run = "nixos-rebuild switch"; }
+];
 ```
 
 **Secrets managers that check at build time** (sops-nix fails the
@@ -386,6 +528,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `check` | lines | — | Shell; exit 0 not needed, 1 needed (printing why). |
 | `run` | null or lines | `null` | Shell, on your terminal, under `set -eu`. |
 | `instructions` | lines | `""` | Without `run`: what to do by hand; then Enter. |
+| `actions` | list of actions | `[ ]` | Instead of `run`: [several parts](#steps-in-several-parts). |
 | `after` | list of names | `[ ]` | Steps it comes after, and waits for. |
 
 ### Other options
@@ -396,6 +539,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `finish-setup.afterSwitch` | home-manager | `"list"` or `"none"`, standalone only |
 | `finish-setup.package` | system | the command, read-only |
 | `config.lib.finish-setup.checks` | all | the check helpers |
+| `config.lib.finish-setup.actions` | all | the ready-made actions |
 | `config.lib.finish-setup.secret { description; file; … }` | all | a step for a secret file |
 | `config.lib.finish-setup.backup { description; file; where?; … }` | all | a step to back up a key that cannot be made again |
 
@@ -406,6 +550,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `nixosModules.default`, `darwinModules.default` | the system module (the same one) |
 | `homeModules.default` (also `homeManagerModules.default`) | the home-manager module |
 | `lib.mkChecks { inherit lib pkgs; }` | the check helpers, outside the modules |
+| `lib.mkActions { inherit lib pkgs; }` | the ready-made actions, outside the modules |
 | `lib.mkSecret { inherit lib; } { description; file; }` | a secret's step, outside the modules |
 | `lib.mkCommand { inherit lib pkgs; } { groups = [ { user; steps; } ]; }` | the command from steps, without a module |
 | `lib.mkStepType { inherit lib; }` | the step type, for options of your own |

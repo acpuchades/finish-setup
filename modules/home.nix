@@ -64,6 +64,8 @@ in
     # Helpers for a step's check (../nix/checks.nix).
     {
       lib.finish-setup.checks = import ../nix/checks.nix { inherit lib pkgs; };
+      # Ready-made actions for a step's `actions` (../nix/actions.nix).
+      lib.finish-setup.actions = import ../nix/actions.nix { inherit lib pkgs; };
       # A step for a secret the machine needs (../nix/secrets.nix).
       lib.finish-setup.secret = import ../nix/secrets.nix { inherit lib; };
       # A step for backing up a secret made on the machine (../nix/backup.nix).

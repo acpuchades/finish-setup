@@ -17,6 +17,93 @@
 }:
 
 let
+  # What an action is: the one of these it has.
+  kindOf =
+    stepName: a:
+    let
+      kinds = lib.filter (k: (a.${k} or null) != null) [
+        "run"
+        "ask"
+        "instructions"
+      ];
+    in
+    if lib.length kinds == 1 then
+      lib.head kinds
+    else
+      throw "finish-setup: step ${stepName}, action \"${a.title}\": give it exactly one of `run`, `ask` and `instructions`.";
+
+  # The run script of a step with actions: ../finish-setup-actions.sh, after
+  # one `action` call each (field=value; shell snippets as script files).
+  actionsScript =
+    stepName: actions:
+    let
+      script =
+        field: text:
+        lib.optional (
+          text != null
+        ) "${field}=${pkgs.writeShellScript "finish-setup-${field}-${stepName}" text}";
+      flag = field: on: lib.optional on "${field}=1";
+      call =
+        a:
+        let
+          ask = a.ask or null;
+        in
+        "  action ${
+            lib.escapeShellArgs (
+              [
+                "title=${a.title}"
+                "kind=${kindOf stepName a}"
+                "details=${a.details or ""}"
+                "otherwise=${a.otherwise or ""}"
+                "instructions=${if (a.instructions or null) != null then a.instructions else ""}"
+              ]
+              ++ script "when" (a.when or null)
+              ++ script "check" (a.check or null)
+              ++ script "run" (if (a.run or null) != null then "set -eu\n${a.run}" else null)
+              ++ lib.optionals (ask != null) (
+                [
+                  "name=${ask.name}"
+                  "default=${ask.default or ""}"
+                  "choices=${lib.concatStringsSep "\n" (ask.choices or [ ])}"
+                ]
+                ++ flag "secret" (ask.secret or false)
+                ++ flag "optional" (ask.optional or false)
+                ++ script "choicesFrom" (ask.choicesFrom or null)
+                ++ script "validate" (ask.validate or null)
+              )
+            )
+          }";
+    in
+    # finish-setup tells where it stopped by an exit status of 100 + n.
+    lib.throwIf (lib.length actions > 99) "finish-setup: step ${stepName} has over 99 actions." (
+      # bashInteractive: writeShellScript's bash has no readline, which
+      # `read -e` needs to offer an answer to edit.
+      pkgs.writeScript "finish-setup-run-${stepName}" ''
+        #!${pkgs.bashInteractive}/bin/bash
+        set -u
+        # Again here: becoming another user may reset them (sudo on darwin).
+        PATH=${tools}:$PATH
+        export FINISH_SETUP_RUNNING=1
+        all_actions() {
+        ${lib.concatMapStringsSep "\n" call actions}
+        }
+
+        ${builtins.readFile ../finish-setup-actions.sh}
+      ''
+    );
+
+  tools = lib.makeBinPath (
+    [
+      pkgs.coreutils
+      pkgs.fzf
+      pkgs.gawk
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.jq
+    ]
+    ++ lib.optional (!isDarwin) pkgs.getent
+  );
+
   # One step's `step` line. A step without `run` shows its instructions
   # (or, lacking them, its description) and waits for Enter.
   entry =
@@ -29,10 +116,17 @@ let
         FINISH_SETUP_EOF
         read -r -p "Press Enter once it is done. " _ || true
       '';
-      run = pkgs.writeShellScript "finish-setup-run-${stepName}" ''
-        set -eu
-        ${if (s.run or null) != null then s.run else byHand}
-      '';
+      actions = s.actions or [ ];
+      run =
+        if actions != [ ] then
+          lib.throwIf ((s.run or null) != null)
+            "finish-setup: step ${stepName} has both `run` and `actions`: make the run one of the actions."
+            (actionsScript stepName actions)
+        else
+          pkgs.writeShellScript "finish-setup-run-${stepName}" ''
+            set -eu
+            ${if (s.run or null) != null then s.run else byHand}
+          '';
     in
     "  step ${
         lib.escapeShellArgs [
@@ -42,6 +136,7 @@ let
           (s.details or "")
           (srcs.${stepName} or "")
           (lib.concatStringsSep " " (s.after or [ ]))
+          (lib.concatMapStringsSep "\n" (a: "${kindOf stepName a}\t${a.title}") actions)
         ]
       } ${check} ${run}";
 
@@ -84,17 +179,7 @@ pkgs.writeShellScriptBin name ''
   # Tools first; then the system's, for the steps (absolute paths in a step
   # are safer: during a darwin activation /run/current-system is still the
   # previous system).
-  PATH=${
-    lib.makeBinPath (
-      [
-        pkgs.coreutils
-        pkgs.fzf
-        pkgs.gawk
-        pkgs.jq
-      ]
-      ++ lib.optional (!isDarwin) pkgs.getent
-    )
-  }:/run/wrappers/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
+  PATH=${tools}:/run/wrappers/bin:/run/current-system/sw/bin:/usr/bin:/bin:/usr/sbin:/sbin:$PATH
 
   as_user() {
     local u=$1

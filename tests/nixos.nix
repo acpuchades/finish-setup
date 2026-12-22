@@ -1,6 +1,7 @@
 # The NixOS module in a VM: --list and --json, steps run by name (in their
 # `after` order, waiting on a needed one), a step done by hand, a secret's
-# step, and the list a switch prints.
+# step, a step in several parts (as root, and a user's run by root), and the
+# list a switch prints.
 { pkgs, module }:
 
 pkgs.testers.runNixOSTest {
@@ -23,6 +24,21 @@ pkgs.testers.runNixOSTest {
           file = "/var/lib/finish-setup-test/key";
           where = "the kit";
         };
+        # Several parts: an answer, written to a file.
+        parts = {
+          description = "A step in several parts.";
+          check = config.lib.finish-setup.checks.file "/var/lib/finish-setup-test/parts";
+          actions = [
+            {
+              title = "A name";
+              ask.name = "NAME";
+            }
+            (config.lib.finish-setup.actions.write {
+              file = "/var/lib/finish-setup-test/parts";
+              value = "NAME";
+            })
+          ];
+        };
         token = config.lib.finish-setup.secret {
           description = "the test token";
           file = "/var/lib/finish-setup-test/token";
@@ -33,7 +49,37 @@ pkgs.testers.runNixOSTest {
       environment.systemPackages = [
         pkgs.jq
         pkgs.util-linux
+        # A user's steps, as the system module has them from home-manager.
+        (import ../nix/command.nix
+          {
+            inherit pkgs;
+            inherit (pkgs) lib;
+          }
+          {
+            name = "finish-setup-alice";
+            groups = [
+              {
+                user = "alice";
+                steps.mine = {
+                  description = "A user's step in several parts.";
+                  check = config.lib.finish-setup.checks.file "/home/alice/mine";
+                  actions = [
+                    {
+                      title = "A name";
+                      ask.name = "NAME";
+                    }
+                    (config.lib.finish-setup.actions.write {
+                      file = "~/mine";
+                      value = "NAME";
+                    })
+                  ];
+                };
+              }
+            ];
+          }
+        )
       ];
+      users.users.alice.isNormalUser = true;
     };
   testScript = ''
     machine.wait_for_unit("multi-user.target")
@@ -72,6 +118,18 @@ pkgs.testers.runNixOSTest {
     print(out)
     assert "Create the file manual by hand." in out and "still needed" in out, out
     machine.succeed("touch /var/lib/finish-setup-test/manual")
+
+    # A step in several parts: the answer reaches the later action, as root
+    # and as the user root runs it for.
+    out = machine.succeed(env + "finish-setup --json < /dev/null | jq -c '.steps[] | select(.name == \"parts\") | .actions' || true")
+    assert '{"kind":"ask","title":"A name"}' in out, out
+    _, out = machine.execute("(sleep 3; echo bob) | script -qec '" + env + "finish-setup parts' /dev/null")
+    print(out)
+    assert machine.succeed("cat /var/lib/finish-setup-test/parts") == "bob\n"
+    status, out = machine.execute("(sleep 3; echo carol) | script -qec finish-setup-alice\\ mine /dev/null")
+    print(out)
+    assert machine.succeed("cat /home/alice/mine") == "carol\n"
+    assert machine.succeed("stat -c '%U %a' /home/alice/mine") == "alice 600\n"
 
     # The secret: needed while missing or empty, done once it has content;
     # its step says how (the default instructions name the file).

@@ -55,6 +55,35 @@ lib.types.submodule {
       '';
     };
 
+    actions = lib.mkOption {
+      type = lib.types.listOf (import ./action.nix { inherit lib; });
+      default = [ ];
+      example = lib.literalExpression ''
+        [
+          {
+            title = "Paste the API token";
+            ask = { name = "TOKEN"; secret = true; };
+          }
+          (config.lib.finish-setup.actions.sops {
+            file = "/etc/nixos/secrets/box.yaml";
+            key = [ "api" "token" ];
+            value = "TOKEN";
+          })
+          {
+            title = "Rebuild";
+            run = "nixos-rebuild switch";
+          }
+        ]
+      '';
+      description = ''
+        Instead of `run`, for a step in several parts: questions, commands
+        and things done by hand, one after another, each shown with its place
+        in the whole and what came of it. Answers go to the later actions, as
+        environment variables. `config.lib.finish-setup.actions` has some
+        ready-made. With actions, the step's `instructions` are not used.
+      '';
+    };
+
     instructions = lib.mkOption {
       type = lib.types.lines;
       default = "";

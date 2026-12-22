@@ -34,6 +34,9 @@
         # The check helpers: `mkChecks { inherit lib pkgs; }` (in the
         # modules: `config.lib.finish-setup.checks`).
         mkChecks = import ./nix/checks.nix;
+        # Ready-made actions: `mkActions { inherit lib pkgs; }` (in the
+        # modules: `config.lib.finish-setup.actions`).
+        mkActions = import ./nix/actions.nix;
         # A step for a secret file: `mkSecret { inherit lib; } { description;
         # file; }` (in the modules: `config.lib.finish-setup.secret`).
         mkSecret = import ./nix/secrets.nix;
@@ -56,13 +59,16 @@
           mkCommand = import ./nix/command.nix { inherit lib pkgs; };
         in
         {
-          ui = import ./tests/ui.nix { inherit pkgs mkCommand; };
+          ui = import ./tests/ui.nix {
+            inherit pkgs mkCommand;
+            actions = import ./nix/actions.nix { inherit lib pkgs; };
+          };
           helpers = import ./tests/checks.nix {
             inherit pkgs;
             checks = import ./nix/checks.nix { inherit lib pkgs; };
           };
           shellcheck = pkgs.runCommand "finish-setup-shellcheck" { } ''
-            ${pkgs.shellcheck}/bin/shellcheck -s bash ${./finish-setup.sh}
+            ${pkgs.shellcheck}/bin/shellcheck -s bash ${./finish-setup.sh} ${./finish-setup-actions.sh}
             touch $out
           '';
         }

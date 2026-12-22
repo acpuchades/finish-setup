@@ -3,7 +3,7 @@
 { config, pkgs, ... }:
 
 let
-  inherit (config.lib.finish-setup) checks;
+  inherit (config.lib.finish-setup) actions checks;
 in
 {
   # A step with a command: the check says whether it is needed (and why),
@@ -26,6 +26,27 @@ in
       /var/lib/backup/key (root only: chmod 400).
     '';
     check = checks.file "/var/lib/backup/key";
+  };
+
+  # A step in several parts: a question, whose answer the next action uses.
+  # Each is shown with its place in the whole.
+  finish-setup.steps.api-token = {
+    description = "Give this machine its API token.";
+    check = checks.file "/var/lib/example/token";
+    actions = [
+      (actions.open { url = "https://example.com/settings/tokens"; })
+      {
+        title = "Paste the token";
+        ask = {
+          name = "TOKEN";
+          secret = true;
+        };
+      }
+      (actions.write {
+        file = "/var/lib/example/token";
+        value = "TOKEN";
+      })
+    ];
   };
 
   # A step that comes after another: listed after it, and waits while it

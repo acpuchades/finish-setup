@@ -20,12 +20,16 @@ check printed (--all: every step, [x] done, [ ] needed, [!] check failed).
 As root: the system's and every user's steps; as a user, your own.
 
 Each marked step then runs in turn, after what it does and why it is
-needed. Ctrl-C while one runs stops that step, then asks whether to go on;
-elsewhere it stops the walk.
+needed. A step in several parts shows them all first, then each with its
+place among them and what came of it; when one fails you may try it again, go
+back, skip it or leave the step for later. A step that comes after another
+still needed one offers to do that first. Ctrl-C while one runs stops that
+step, then asks whether to go on; elsewhere it stops the walk.
 
 --json prints every step as JSON for programs: {"host", "steps": [{"name",
 "user", "state" (ok, needed or broken), "description", "details", "source",
-"output" (what the check printed), "after"}]}.
+"output" (what the check printed), "after", "actions" ([{"kind" (run, ask or
+instructions), "title"}], for a step in several parts)}]}.
 
 Exit status: 0 nothing left; 1 a step still needed (or the walk stopped
 before the end); 3 none needed, but a check failed (it timed out or broke:
@@ -53,6 +57,9 @@ while [ $# -gt 0 ]; do
 done
 # No terminal to ask on (a switch's activation, a script): list.
 [ "$mode" = run ] && ! [ -t 0 ] && mode=list
+# Run by a step (one that rebuilds, on darwin): list, never a walk in a walk.
+[ "$mode" = run ] && [ -n "${FINISH_SETUP_RUNNING:-}" ] && [ ${#named[@]} = 0 ] && mode=list
+export FINISH_SETUP_RUNNING=1
 # JSON is for programs: no colours or progress line.
 [ "$mode" != json ] || NO_COLOR=1
 
@@ -127,7 +134,7 @@ step() {
   if mine "$1"; then
     total=$((total + 1))
     S_user[total]=$1 S_name[total]=$2 S_desc[total]=$3 S_details[total]=$4
-    S_src[total]=$5 S_after[total]=$6 S_check[total]=$7 S_run[total]=$8
+    S_src[total]=$5 S_after[total]=$6 S_actions[total]=$7 S_check[total]=$8 S_run[total]=$9
     S_label[total]=$(label "$1" "$2")
   elif [ "$1" = root ]; then
     others=$((others + 1))
@@ -219,7 +226,9 @@ if [ "$mode" = json ]; then
     jq -n --arg name "${S_name[i]}" --arg user "${S_user[i]}" --arg state "${S_state[i]}" \
       --arg description "${S_desc[i]}" --arg details "${S_details[i]}" \
       --arg source "${S_src[i]}" --arg output "${S_out[i]}" --arg after "${S_after[i]}" \
-      '{$name, $user, $state, $description, $details, $source, $output, after: ($after | split(" ") | map(select(. != "")))}'
+      --arg actions "${S_actions[i]}" \
+      '{$name, $user, $state, $description, $details, $source, $output, after: ($after | split(" ") | map(select(. != ""))),
+        actions: ($actions | split("\n") | map(split("\t") | {kind: .[0], title: .[1]}))}'
   done | jq -s --arg host "$(uname -n)" '{$host, steps: .}'
   [ "$needed" -gt 0 ] && exit 1
   [ "$broken" -gt 0 ] && exit 3
@@ -304,6 +313,12 @@ else
         printf '\n%sWhy it is needed:%s\n%s\n' "$yellow" "$off" "${S_out[i]}"
       fi
       [ -z "${S_details[i]}" ] || printf '\n%s\n' "${S_details[i]}"
+      if [ -n "${S_actions[i]}" ]; then
+        printf '\n%sWhat it takes:%s\n' "$bold" "$off"
+        printf '%s\n' "${S_actions[i]}" | awk -F '\t' '
+          { how = $1 == "ask" ? " (asks you)" : $1 == "instructions" ? " (by hand)" : ""
+            printf "%d. %s%s\n", NR, $2, how }'
+      fi
       w=$(waits_for "$i")
       [ -z "$w" ] || printf '\n%sWaits for%s %s: it runs once that is done.\n' "$yellow" "$off" "$w"
       [ -z "${S_src[i]}" ] || printf '\n%sDefined in%s %s\n' "$dim" "$off" "${S_src[i]}"
@@ -329,6 +344,46 @@ fi
 
 # 4. The walk, in checklist order.
 mapfile -t picked < <(printf '%s\n' "${picked[@]}" | sort -n)
+is_picked() { printf '%s\n' "${picked[@]}" | grep -qx "$1"; }
+
+# A picked step may come after needed ones that were not: offer those too,
+# and those they come after in turn.
+for ((q = 0; q < ${#picked[@]}; q++)); do
+  i=${picked[q]}
+  [ "${S_state[i]}" != broken ] || continue
+  for n in ${S_after[i]}; do
+    for ((j = 1; j <= total; j++)); do
+      [ "${S_name[j]}" = "$n" ] && [ "${S_user[j]}" = "${S_user[i]}" ] && [ "${S_state[j]}" = needed ] || continue
+      is_picked "$j" && continue
+      answer=''
+      read -r -p "${S_label[i]} comes after ${S_label[j]}, still needed: ${S_desc[j]}
+${bold}Do that first?${off} [Y/n] " answer || { echo; answer=n; }
+      [ "$interrupted" = 0 ] || { echo; echo "Nothing done."; exit 1; }
+      case $answer in n* | N*) ;; *) picked+=("$j") ;; esac
+    done
+  done
+done
+mapfile -t picked < <(printf '%s\n' "${picked[@]}" | sort -n)
+
+# Where the walk is, among the picked steps: done, left, this one, to come.
+walk_line() {
+  local here=$1 j line=''
+  [ ${#picked[@]} -gt 1 ] || return 0
+  for j in "${picked[@]}"; do
+    line+="${line:+$dim · $off}"
+    if [ "$j" = "$here" ]; then
+      line+="$bold$cyan▶ ${S_label[j]}$off"
+    elif [ "$j" -gt "$here" ]; then
+      line+="$dim○ ${S_label[j]}$off"
+    elif [ "${S_state[j]}" = ok ]; then
+      line+="$green✓$off ${S_label[j]}"
+    else
+      line+="$yellow-$off ${S_label[j]}"
+    fi
+  done
+  printf '\n%s' "$line"
+}
+
 done_steps=() later_steps=() broken_steps=()
 k=0
 for i in "${picked[@]}"; do
@@ -337,7 +392,7 @@ for i in "${picked[@]}"; do
     [ "${S_state[i]}" = ok ] || later_steps+=("${S_label[i]}")
     continue
   fi
-  l=${S_label[i]} u=${S_user[i]}
+  l=${S_label[i]} u=${S_user[i]} stopped_at=''
   # An earlier step may have changed what this one sees: one that was
   # needed when picked and is done now is left alone.
   if [ "$ran" = 1 ]; then
@@ -351,6 +406,7 @@ for i in "${picked[@]}"; do
       continue
     fi
   fi
+  walk_line "$i"
   printf '\n%s━━ (%d/%d) %s%s  %s%s%s\n' "$bold$cyan" "$k" "${#picked[@]}" "$l" "$off" "$dim" "${S_src[i]}" "$off"
   w=$(waits_for "$i")
   if [ -n "$w" ] && [ "${S_state[i]}" != broken ]; then
@@ -378,28 +434,50 @@ for i in "${picked[@]}"; do
   echo
 
   ran=1
-  as "$u" "${S_run[i]}"
-  code=$?
-  stopped=$interrupted
-  if [ "$interrupted" = 1 ]; then
-    interrupted=0
-    printf '\n%s-- interrupted%s\n' "$yellow" "$off"
-  elif [ "$code" != 0 ]; then
-    printf '%s-- it failed (exit %d)%s\n' "$red" "$code" "$off"
-  fi
-  progress "${dim}Checking $l again…${off}"
-  probe "$u" "${S_check[i]}"
-  progress ''
-  S_state[i]=$state S_out[i]=$out
-  [ "$interrupted" = 0 ] || quit=1
+  while :; do
+    if [ -n "${S_actions[i]}" ]; then
+      # A step in several parts (finish-setup-actions.sh) says where it was
+      # left by its exit status, and has asked about failures itself.
+      as "$u" "${S_run[i]}" "${bold:+1}"
+      code=$?
+      if [ "$code" -gt 100 ] && [ "$code" -lt 200 ]; then
+        n=$((code - 100))
+        stopped_at=" (stopped at $n/$(printf '%s\n' "${S_actions[i]}" | wc -l | tr -d ' '): $(printf '%s\n' "${S_actions[i]}" | sed -n "${n}p" | cut -f2-))"
+        code=0
+      fi
+    else
+      as "$u" "${S_run[i]}"
+      code=$?
+    fi
+    stopped=$interrupted
+    if [ "$interrupted" = 1 ]; then
+      interrupted=0
+      printf '\n%s-- interrupted%s\n' "$yellow" "$off"
+    elif [ "$code" != 0 ]; then
+      printf '%s-- it failed (exit %d)%s\n' "$red" "$code" "$off"
+    fi
+    progress "${dim}Checking $l again…${off}"
+    probe "$u" "${S_check[i]}"
+    progress ''
+    S_state[i]=$state S_out[i]=$out
+    [ "$interrupted" = 0 ] || quit=1
+    # A run that failed (and it shows): once more, perhaps.
+    if [ "$code" != 0 ] && [ "$state" = needed ] && [ "$stopped" = 0 ] && [ "$quit" = 0 ]; then
+      answer=''
+      read -r -p "${bold}Try it again?${off} [y/N] " answer || { echo; answer=n; }
+      [ "$interrupted" = 0 ] || { quit=1 answer=n; }
+      case $answer in y* | Y*) continue ;; esac
+    fi
+    break
+  done
   case $state in
     ok)
       done_steps+=("$l")
       printf '%s-- done%s\n' "$green" "$off"
       ;;
     needed)
-      later_steps+=("$l")
-      printf '%s-- still needed%s\n' "$yellow" "$off"
+      later_steps+=("$l$stopped_at")
+      printf '%s-- still needed%s%s\n' "$yellow" "$off" "$stopped_at"
       [ -z "$out" ] || printf '%s\n' "$out" | indent 8
       ;;
     broken)
@@ -430,7 +508,7 @@ for ((i = 1; i <= total; i++)); do [ "${S_state[i]}" != broken ] || broken_steps
 unpicked=()
 for ((i = 1; i <= total; i++)); do
   [ "${S_state[i]}" = needed ] || continue
-  printf '%s\n' "${picked[@]}" | grep -qx "$i" || unpicked+=("${S_label[i]}")
+  is_picked "$i" || unpicked+=("${S_label[i]}")
 done
 [ ${#unpicked[@]} = 0 ] || printf '  %snot picked%s      %s\n' "$dim" "$off" "$(join "${unpicked[@]}")"
 [ "$needed" = 0 ] || echo "$needed step(s) still needed: \`finish-setup\` again when you are ready."
