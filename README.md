@@ -258,13 +258,16 @@ the step's user.
 | Action | |
 |---|---|
 | `actions.sops { file; … }` | open a sops file in your editor, or set one value in it |
+| `actions.agenix { file; … }` | open an agenix (or ragenix) file in your editor; also takes `hosts` |
 | `actions.edit { file; }` | open a file in your editor (`$VISUAL`, `$EDITOR`, else nano); give it a `check` if you can |
 | `actions.open { url; }` | show a link, and open it where there is a desktop (not as root) |
 | `actions.write { file; value; mode ? "0600"; }` | write the answer named `value` to a file |
 
-**`actions.sops`** works on a checkout of your configuration, so `file` is
-its path on the machine as a string (`"/etc/nixos/secrets/box.yaml"`), not
-a Nix path, which would be the read-only copy in the store.
+**`actions.sops`** and **`actions.agenix`** change a file in the checkout of
+your configuration. Give `file` as a Nix path (`./secrets/box.yaml`), found
+in the [checkout](#secrets), or as a string, its path on the machine. For a
+secret a module needs, you rarely write these: see [Secrets](#secrets).
+For `actions.sops`:
 
 - `key`, the path to one value (`[ "api" "token" ]`): the action is done
   once it has a value. Without `value`, your editor opens and the key is
@@ -273,10 +276,10 @@ a Nix path, which would be the read-only copy in the store.
   file must exist; a new one is made by opening it.
 - `hosts`: the machines to do it on. On any other, or where the file is not
   there to be changed, it says where to run what, and waits for Enter.
-- `environment`: for sops, such as
-  `{ SOPS_AGE_KEY_FILE = "/var/lib/sops-nix/key.txt"; }`. A system's steps
-  run as root, with root's keys: where the key and the checkout are yours,
-  make it a home-manager step.
+- `ageKeyFile`, `ageSshKeyFile`: keys to use beside your own, where they
+  can be read.
+- `environment`: for sops, as is, such as `{ SOPS_AGE_KEY_FILE = "…"; }`.
+  With it, root edits as root, not as the checkout's owner.
 
 ## Recipes
 
@@ -369,10 +372,8 @@ finish-setup.steps = lib.mapAttrs' (name: i:
 ## Secrets
 
 A configuration often needs a secret it cannot build in: a password file, an
-API token, a key. finish-setup does not know your secrets manager (sops-nix,
-agenix, a Vault agent, a file placed by hand) unless you tell it, and
-neither should your modules. A secret is a step like any other, for the file it must end up in,
-declared by the module that needs it, beside the option that points to it:
+API token, a key. The module that needs one should not know how it arrives.
+It declares a step for the file, beside the option that points to it:
 
 ```nix
 { config, lib, ... }:
@@ -389,37 +390,61 @@ in
 }
 ```
 
-While the file is missing or empty, the step is needed: "Provide the backup
-repository's password (/run/secrets/…)". It shows its instructions, waits
-for Enter, and checks again. `config.lib.finish-setup.secret` takes
-`description` and `file`, and optionally `details`, `instructions`,
+The configuration that puts the modules together on a machine chooses the
+secrets backend, as it would anyway:
+
+```nix
+sops.defaultSopsFile = ./machines/box/secrets.yaml;
+sops.secrets."backup/password" = { };
+services.myBackup.passwordFile = config.sops.secrets."backup/password".path;
+```
+
+finish-setup looks there, in the finished configuration, for what provides
+the file, and the step leads through it: open the right encrypted file with
+the right tool, then rebuild. Nothing about finish-setup needs saying.
+
+| Backend | Found by | The step |
+|---|---|---|
+| sops-nix | a `sops.secrets` entry with that `path`; else, for a file in sops-nix's directory, `sops.defaultSopsFile` | opens the file with sops; done once the key has a value |
+| agenix, ragenix | an `age.secrets` entry with that `path` | opens the `.age` file with whichever is installed (else ragenix) |
+| another | `finish-setup.secretBackend`, which you set | the actions it returns |
+
+With several backends, each secret goes to the one that has its file. A
+user's steps look in their home-manager configuration, then in the system's.
+
+- **The checkout.** The configuration knows its encrypted files as copies
+  in the Nix store; the step changes the original, in your checkout. Say
+  where that is with `finish-setup.checkout = "/home/me/nix-config"`.
+  Unset, it is `programs.nh.flake`, or looked for in the usual places:
+  `$NH_FLAKE`, `/etc/nixos`, `/etc/nix-darwin`, and in your home (yours under
+  sudo too) `nix-config`, `nixos-config`, `nixos`, `nix`, `dotfiles`,
+  `.dotfiles` and the like. On a machine without one, the step says what to
+  run where it is.
+- **The keys.** Root edits as the checkout's owner, so with your keys, and
+  the file stays yours. Where yours do not open a sops file, or root owns
+  the checkout, the machine's own (`sops.age`, `age.identityPaths`) are
+  tried.
+
+**Another backend** is told once, where it is chosen: a function from the
+file to the [actions](#steps-in-several-parts) that provide it, or `[ ]` to
+leave that file to what finish-setup finds.
+
+```nix
+finish-setup.secretBackend = file:
+  lib.optional (lib.hasPrefix "/run/vault/" file) {
+    title = "Store ${baseNameOf file} in the vault";
+    run = "vault kv put secret/${baseNameOf file} value=-";
+  };
+```
+
+**One secret, another way**: the machine's configuration has the last word,
+with `finish-setup.steps.<name>.instructions`, `.run` or `.actions`. Without
+any of these and without a backend, the step names the file (or shows the
+module's own `instructions`) and waits for Enter.
+
+`config.lib.finish-setup.secret` takes `description` and `file`, and
+optionally `details`, `instructions` (for when no backend is found),
 `actions` and `after`.
-
-**How to provide it** is the machine's to say, since only the machine knows
-its secrets manager. The module's instructions only name the file (at
-`mkDefault` priority), and the machine's configuration replaces them:
-
-```nix
-# In the machine's configuration (sops-nix here):
-finish-setup.steps.my-backup-password.instructions = ''
-  Add backup/password to machines/box/secrets.yaml
-  (`sops machines/box/secrets.yaml`), then rebuild.
-'';
-```
-
-Or it has finish-setup do it, with [actions](#steps-in-several-parts), which
-then take the place of the instructions:
-
-```nix
-finish-setup.steps.my-backup-password.actions = [
-  (config.lib.finish-setup.actions.sops {
-    file = "/etc/nixos/machines/box/secrets.yaml";
-    key = [ "backup" "password" ];
-    environment.SOPS_AGE_KEY_FILE = "/var/lib/sops-nix/key.txt";
-  })
-  { title = "Rebuild"; run = "nixos-rebuild switch"; }
-];
-```
 
 **Secrets managers that check at build time** (sops-nix fails the
 activation on a key its vault lacks) are the machine's concern too: it
@@ -537,6 +562,8 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 |---|---|---|
 | `finish-setup.afterSwitch` | system | `"run"` (darwin), `"list"` (NixOS), `"none"` |
 | `finish-setup.afterSwitch` | home-manager | `"list"` or `"none"`, standalone only |
+| `finish-setup.checkout` | all | where this configuration's checkout is on the machine; null: looked for |
+| `finish-setup.secretBackend` | all | a function from a secret's file to the actions that provide it, for a backend other than sops-nix and agenix |
 | `finish-setup.package` | system | the command, read-only |
 | `config.lib.finish-setup.checks` | all | the check helpers |
 | `config.lib.finish-setup.actions` | all | the ready-made actions |
@@ -555,7 +582,7 @@ stopped early); 3 nothing needed, but a check is broken; 2 a usage error.
 | `lib.mkCommand { inherit lib pkgs; } { groups = [ { user; steps; } ]; }` | the command from steps, without a module |
 | `lib.mkStepType { inherit lib; }` | the step type, for options of your own |
 | `templates.default` | a NixOS flake with example steps |
-| `checks.<system>.{ui,helpers,shellcheck,nixos}` | the tests (`nix flake check`) |
+| `checks.<system>.{ui,helpers,detect,shellcheck,nixos}` | the tests (`nix flake check`) |
 
 ## Similar tools
 

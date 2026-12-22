@@ -67,6 +67,21 @@
             inherit pkgs;
             checks = import ./nix/checks.nix { inherit lib pkgs; };
           };
+          detect = pkgs.runCommand "finish-setup-detect" { } (
+            lib.concatStrings (
+              lib.mapAttrsToList
+                (
+                  name: c:
+                  lib.throwIf (lib.head c != lib.last c) "${name}: got \"${lib.head c}\", not \"${lib.last c}\""
+                    "echo ${lib.escapeShellArg "ok: ${name}"}\n"
+                )
+                (import ./tests/detect.nix {
+                  inherit pkgs;
+                  module = self.nixosModules.default;
+                }).cases
+            )
+            + "touch $out"
+          );
           shellcheck = pkgs.runCommand "finish-setup-shellcheck" { } ''
             ${pkgs.shellcheck}/bin/shellcheck -s bash ${./finish-setup.sh} ${./finish-setup-actions.sh}
             touch $out

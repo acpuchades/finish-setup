@@ -20,15 +20,17 @@ them and walks a person through the needed ones. It began as
 | `modules/home.nix` | the home-manager module; standalone it installs its own command |
 | `nix/step.nix` | the step type (`lib.mkStepType`) |
 | `nix/action.nix` | the type of one of a step's `actions` |
-| `nix/actions.nix` | ready-made actions (`config.lib.finish-setup.actions`, `lib.mkActions`): sops, edit, open, write |
+| `nix/actions.nix` | ready-made actions (`config.lib.finish-setup.actions`, `lib.mkActions`): sops, agenix, edit, open, write |
 | `nix/command.nix` | builds the command from groups of steps (`lib.mkCommand`): the `step` lines, ordering by `after`, PATH, `as_user` |
 | `nix/checks.nix` | the check helpers (`config.lib.finish-setup.checks`, `lib.mkChecks`) |
 | `nix/backup.nix` | `config.lib.finish-setup.backup`: a step to back up a key made on the machine (clipboard, OSC 52) |
+| `nix/detect.nix` | which secrets backend provides a file, read from the configuration |
+| `nix/as-user.nix` | the shell for root to become a user |
 | `nix/secrets.nix` | `config.lib.finish-setup.secret`: a step for a secret file on the machine |
 | `nix/sources.nix` | each step's defining file, from the option's definitions |
 | `finish-setup.sh` | the command's body: checks, checklist (fzf), walk, `--list`, `--json` |
 | `finish-setup-actions.sh` | a step's `actions`: the body of its run script (questions, progress, going back) |
-| `tests/` | `ui.py`/`ui.nix` (the checklist in a terminal emulator), `actions.py`/`actions.nix` (steps in several parts, in the same one, with real sops), `nixos.nix` (VM test), `checks.nix` (helpers), `steps.nix` (the steps the tests share) |
+| `tests/` | `ui.py`/`ui.nix` (the checklist in a terminal emulator), `actions.py`/`actions.nix` (steps in several parts, in the same one, with real sops), `nixos.nix` (VM test), `detect.nix` (the backend found, by configuration), `checks.nix` (helpers), `steps.nix` (the steps the tests share) |
 | `templates/default` | `nix flake init -t` example |
 
 ## How the pieces meet
@@ -57,11 +59,18 @@ exiting 100 + the action's number; finish-setup reads nothing else from it.
 
 - **A check exits 0 (done) or 1 (needed)**; anything else or 60 s is
   *broken*. The helpers in `nix/checks.nix` must only ever exit 0 or 1.
-- **No secrets manager unless asked for.** A secret is a file that must
-  exist on the machine; how it gets there (sops-nix, agenix, a person) is
-  the importing configuration's, through `instructions` or `actions`. Only
-  `actions.sops` knows a manager, its command alone: nothing depends on a
-  manager's modules, and no other file here may mention one in code.
+- **Modules do not know the secrets backend; the configuration that uses
+  them chooses it, and finish-setup finds it there.** A module names a file
+  (`secret`); `nix/detect.nix` reads the finished configuration for what
+  provides it (sops-nix, agenix, or `finish-setup.secretBackend`). It only
+  reads options that are there: nothing depends on a backend's modules. A
+  new backend goes in `detect.nix`, with an action in `nix/actions.nix` and
+  a case in `tests/detect.nix`.
+- **Who says how a secret is provided**, strongest first: the machine's
+  `steps.<name>.{actions,run,instructions}`, the backend found, the
+  module's `instructions`, the default ones (`nix/step.nix`: `suggested`).
+- **An encrypted file is edited in the checkout, never the store**, and by
+  root as the checkout's owner (`owner` in `nix/actions.nix`).
 - **Answers stay in the step's process**: environment variables of its
   later actions, never in a file, an argument (process list) or
   finish-setup itself; a secret one is never shown, only its length.
@@ -88,7 +97,8 @@ exiting 100 + the action's number; finish-setup reads nothing else from it.
 - **NixOS cannot `afterSwitch = "run"`** (activation has no terminal); the
   assertion stays.
 - **Option paths**: `finish-setup.steps`, `finish-setup.afterSwitch`,
-  `finish-setup.package`, `config.lib.finish-setup.{checks,actions,secret,backup}`.
+  `finish-setup.package`, `config.lib.finish-setup.{checks,actions,secret,backup}`,
+  `finish-setup.checkout`, `finish-setup.secretBackend`.
   Renaming one needs `lib.mkRenamedOptionModule` and a README note.
 
 ## Conventions
@@ -107,7 +117,7 @@ exiting 100 + the action's number; finish-setup reads nothing else from it.
 
 ```
 nix fmt
-nix build .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.helpers .#checks.x86_64-linux.ui
+nix build .#checks.x86_64-linux.shellcheck .#checks.x86_64-linux.helpers .#checks.x86_64-linux.detect .#checks.x86_64-linux.ui
 nix build -L .#checks.x86_64-linux.nixos    # a VM; minutes without KVM
 nix flake check                             # all of them
 ```
@@ -118,7 +128,8 @@ nix flake check                             # all of them
   look or keys needs it updated.
   `actions.py` does the same for steps in several parts.
 - `nixos` covers `--list`, `--json`, named runs, `after` waiting, a step
-  without `run`, a secret's step, a backup (copied by OSC 52, never
+  without `run`, a secret's step, secrets of sops-nix's and agenix's edited
+  in a user's checkout with their keys (real sops and ragenix), a backup (copied by OSC 52, never
   shown, recorded by hash, needed again on change), exit 3, and the list a
   switch prints.
 - Change the template? Evaluate it: in `templates/default`, `nix eval

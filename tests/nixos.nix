@@ -4,12 +4,28 @@
 # list a switch prints.
 { pkgs, module }:
 
+let
+  backends = import ./detect.nix { inherit pkgs module; };
+  # An editor that leaves its mark, and says who runs it.
+  editor = pkgs.writeShellScript "editor" ''
+    printf 'found: by-%s\n' "$(id -un)" >> "$1"
+  '';
+in
+
 pkgs.testers.runNixOSTest {
   name = "finish-setup";
   nodes.machine =
     { config, ... }:
     {
-      imports = [ module ];
+      imports = [
+        module
+        backends.sopsNix
+        backends.agenix
+      ];
+      # Two secrets, each another backend's: the steps only name the files.
+      sops.defaultSopsFile = "${backends.source}/secrets/box.yaml";
+      sops.secrets.found = { };
+      age.secrets.found.file = "${backends.source}/secrets/found.age";
       finish-setup.steps = import ./steps.nix // {
         # Done by hand: shows its instructions, waits for Enter.
         by-hand = {
@@ -39,6 +55,14 @@ pkgs.testers.runNixOSTest {
             })
           ];
         };
+        found-sops = config.lib.finish-setup.secret {
+          description = "a secret of sops-nix's";
+          file = "/run/secrets/found";
+        };
+        found-age = config.lib.finish-setup.secret {
+          description = "a secret of agenix's";
+          file = "/run/agenix/found";
+        };
         token = config.lib.finish-setup.secret {
           description = "the test token";
           file = "/var/lib/finish-setup-test/token";
@@ -47,7 +71,9 @@ pkgs.testers.runNixOSTest {
       environment.variables.FINISH_SETUP_TEST = "/var/lib/finish-setup-test";
       systemd.tmpfiles.rules = [ "d /var/lib/finish-setup-test 0755 root root -" ];
       environment.systemPackages = [
+        pkgs.age
         pkgs.jq
+        pkgs.sops
         pkgs.util-linux
         # A user's steps, as the system module has them from home-manager.
         (import ../nix/command.nix
@@ -157,6 +183,37 @@ pkgs.testers.runNixOSTest {
     machine.succeed("echo AGE-SECRET-KEY-1OTHER > /var/lib/finish-setup-test/key")
     assert "changed since it was last backed up" in machine.succeed(env + "finish-setup --list < /dev/null || true")
     machine.succeed("rm /var/lib/finish-setup-test/key")
+
+    # Secrets whose backend the configuration knows: from a store path to the
+    # checkout (here alice's, found from sudo), with its owner's keys.
+    status, out = machine.execute("(sleep 5; echo l) | script -qec 'env SUDO_USER=alice finish-setup found-sops' /dev/null")
+    print(out)
+    assert "No checkout of this configuration was found here" in out, out
+    machine.succeed("""su - alice -c '
+      set -e
+      mkdir -p nix-config/secrets .config/sops/age .ssh
+      age-keygen -o .config/sops/age/keys.txt
+      ssh-keygen -q -t ed25519 -N "" -f .ssh/id_ed25519
+      cd nix-config/secrets
+      echo "creation_rules: [{ age: $(age-keygen -y ~/.config/sops/age/keys.txt) }]" > .sops.yaml
+      echo "other: kept" > box.yaml
+      sops encrypt -i box.yaml
+      echo "{ \\"found.age\\".publicKeys = [ \\"$(cut -d" " -f1,2 ~/.ssh/id_ed25519.pub)\\" ]; }" > secrets.nix
+    '""")
+    status, out = machine.execute("(sleep 30; echo; sleep 5; echo l) | script -qec 'env SUDO_USER=alice EDITOR=${editor} finish-setup found-sops' /dev/null")
+    print(out)
+    assert "/home/alice/nix-config/secrets/box.yaml (as alice)" in out, out
+    assert "stopped at 2/2: Rebuild this machine" in out, out
+    out = machine.succeed("su - alice -c 'sops decrypt nix-config/secrets/box.yaml'")
+    assert out == "other: kept\nfound: by-alice\n", out
+    status, out = machine.execute("(sleep 60; echo; sleep 5; echo l) | script -qec 'env SUDO_USER=alice EDITOR=${editor} finish-setup found-age' /dev/null")
+    print(out)
+    assert "stopped at 2/2: Rebuild this machine" in out, out
+    out = machine.succeed("su - alice -c 'age -d -i .ssh/id_ed25519 nix-config/secrets/found.age'")
+    assert out == "found: by-alice\n", out
+    assert machine.succeed("stat -c %U /home/alice/nix-config/secrets/*") == "alice\n" * 3
+    # The rebuild, as far as the steps can tell.
+    machine.succeed("mkdir -p /run/secrets /run/agenix && echo x | tee /run/secrets/found /run/agenix/found")
 
     # Only the broken check left: exit 3.
     status, out = machine.execute(env + "finish-setup --list < /dev/null")

@@ -166,13 +166,8 @@ let
     g: map (n: entry g.user (g.sources or { }) n g.steps.${n}) (ordered g)
   ) groups;
 
-  # Root running a user's step: as that user, in a login-ish environment;
-  # on darwin in their GUI session too, so `open` and System Settings work.
-  asUser =
-    if isDarwin then
-      ''/bin/launchctl asuser "$(id -u "$u")" /usr/bin/sudo -u "$u" -H -- "$@"''
-    else
-      ''${pkgs.util-linux}/bin/runuser -u "$u" -- env HOME="$(getent passwd "$u" | cut -d: -f6)" USER="$u" "$@"'';
+  # Root running a user's step: as that user.
+  asUser = import ./as-user.nix { inherit pkgs isDarwin; };
 in
 pkgs.writeShellScriptBin name ''
   set -u
