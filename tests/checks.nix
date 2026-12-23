@@ -1,8 +1,83 @@
-# The check helpers (../nix/checks.nix): each exits 0 or 1, saying why.
-{ pkgs, checks }:
+# The check helpers (../nix/checks.nix), and the check of `actions.sops`
+# where there is no key at all: each exits 0 or 1, saying why.
+{
+  pkgs,
+  checks,
+  actions,
+}:
 
 let
   inherit (pkgs) lib;
+  hasKey = file: key: (actions.sops { inherit file key; }).check;
+  nested = [
+    "api"
+    "token"
+  ];
+  sopsCases =
+    lib.concatMap
+      (file: [
+        [
+          "sops: a value in ${file}"
+          (hasKey file nested)
+          0
+          ""
+        ]
+        [
+          "sops: an empty one in ${file}"
+          (hasKey file [
+            "api"
+            "empty"
+          ])
+          1
+          "api.empty has no value in ${file} yet."
+        ]
+        [
+          "sops: none in ${file}"
+          (hasKey file (nested ++ [ "deeper" ]))
+          1
+          "api.token.deeper has no value in ${file} yet."
+        ]
+      ])
+      [
+        "box.yaml"
+        "box.json"
+        "box.ini"
+      ]
+    ++ [
+      [
+        "sops: a value in box.env"
+        (hasKey "box.env" [ "TOKEN" ])
+        0
+        ""
+      ]
+      [
+        "sops: an empty one in box.env"
+        (hasKey "box.env" [ "EMPTY" ])
+        1
+        "EMPTY has no value"
+      ]
+      [
+        "sops: an item of a list"
+        (hasKey "box.yaml" [
+          "list"
+          1
+        ])
+        0
+        ""
+      ]
+      [
+        "sops: not encrypted"
+        (hasKey "plain.yaml" nested)
+        1
+        "plain.yaml is not a file encrypted with sops."
+      ]
+      [
+        "sops: no file"
+        (hasKey "nowhere.yaml" nested)
+        1
+        "nowhere.yaml does not exist here yet."
+      ]
+    ];
   # case name, snippet, expected exit, expected output (a substring)
   cases = [
     [
@@ -82,6 +157,13 @@ let
     '';
 in
 pkgs.runCommand "finish-setup-checks-test" { } ''
-  ${lib.concatMapStrings run cases}
+  # Encrypted for a key that is then gone.
+  recipient=$(${pkgs.age}/bin/age-keygen 2> /dev/null | ${pkgs.age}/bin/age-keygen -y)
+  printf 'api:\n  token: abc\n  empty: ""\nlist: [1, 2]\n' | tee plain.yaml > box.yaml
+  echo '{"api": {"token": "abc", "empty": ""}}' > box.json
+  printf '[api]\ntoken = abc\nempty =\n' > box.ini
+  printf 'TOKEN=abc\nEMPTY=\n' > box.env
+  for f in box.*; do ${pkgs.sops}/bin/sops encrypt --age "$recipient" -i "$f"; done
+  ${lib.concatMapStrings run (cases ++ sopsCases)}
   touch $out
 ''

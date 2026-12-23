@@ -14,6 +14,7 @@
 
 let
   coreutils = "${pkgs.coreutils}/bin";
+  setsid = "${pkgs.util-linux}/bin/setsid";
   q = lib.escapeShellArg;
   # A path for the shell; a leading ~/ is the home of the step's user.
   path = p: if lib.hasPrefix "~/" p then ''"$HOME"/${q (lib.removePrefix "~/" p)}'' else q p;
@@ -238,17 +239,39 @@ in
         export SOPS_EDITOR="''${SOPS_EDITOR:-${editorCommand}}"
         exec ${pkgs.sops}/bin/sops "$@"
       '';
+      # Shell: sets has to what `key` has in the file, without decrypting:
+      # sops leaves the names readable, and an empty value empty. So it needs
+      # no key, and no passphrase of one. By the extension, as sops does.
+      look = ''
+        case $f in
+          *.env) format=props ;;
+          *.ini) format=ini ;;
+          *) format=yaml ;; # JSON is YAML too.
+        esac
+        has=$(${pkgs.yq-go}/bin/yq -p "$format" -o json 'select(document_index == 0)' "$f" 2> /dev/null |
+          ${pkgs.jq}/bin/jq -r --argjson key ${q (builtins.toJSON key)} '
+            if type != "object" or (any(keys[]; . == "sops" or startswith("sops_")) | not) then "no sops"
+            elif (try getpath($key) catch null) | . == null or . == "" then "nothing"
+            else "a value" end' 2> /dev/null)
+      '';
       # sops looks for .sops.yaml from the current directory up. Root works
-      # as the checkout's owner, with their keys, if those open the file.
+      # as the checkout's owner, with their keys, unless only its own open the
+      # file. A key with a passphrase opens nothing quietly; that is the
+      # owner's then, and sops asks for it when it edits.
       setup = ''
         ${find file}
         cd "$(${coreutils}/dirname "$f")" || exit 1
         ${asOwner}
+        # Decrypts without asking anything: in a session of its own, sops has
+        # no terminal to ask for a passphrase on, and fails instead.
+        quietly() {
+          as_owner ${coreutils}/env -u GPG_TTY ${setsid} -w ${sops} decrypt "$@" 2> /dev/null < /dev/null
+        }
         u=""
         ${lib.optionalString (environment == { }) ''
           ${owner}
-          if [ -n "$u" ] && [ -e "$f" ] && ! as_owner ${sops} decrypt "$f" > /dev/null 2>&1 < /dev/null; then
-            u=""
+          if [ -n "$u" ] && [ -e "$f" ] && ! quietly "$f" > /dev/null; then
+            if (u=""; quietly "$f" > /dev/null); then u=""; fi
           fi
         ''}
       '';
@@ -266,19 +289,33 @@ in
           ''
             ${find file}
             [ -e "$f" ] || { echo ${q "${name} does not exist here yet."}; exit 1; }
-            ${setup}
-            if v=$(as_owner ${sops} decrypt --extract ${index} "$f" 2> /dev/null); then
-              if [ -n "$v" ]; then
-                ${if value == null then "exit 0" else "${matches value ''"$v"''} && exit 0"}
+            ${look}
+            case $has in
+              "a value") ;;
+              nothing)
+                echo ${q "${dotted key} has no value in ${name} yet."}
+                exit 1
+                ;;
+              *)
+                echo ${q "${name} is not a file encrypted with sops."}
+                exit 1
+                ;;
+            esac
+            ${lib.optionalString (value != null) ''
+              # Only to compare it with an answer is it decrypted.
+              [ -n "''${${value}:-}" ] || exit 0
+              ${setup}
+              if v=$(quietly --extract ${index} "$f"); then
+                ${matches value ''"$v"''} && exit 0
                 echo ${q "${dotted key} has another value in ${name}."}
                 exit 1
               fi
-            elif ! as_owner ${sops} decrypt "$f" > /dev/null 2>&1; then
-              echo ${q "${name} cannot be decrypted here: is a key of this machine's one of its recipients?"}
+              # Just set, and sops did not fail: that will do.
+              [ -z "''${FINISH_SETUP_AFTER:-}" ] || exit 0
+              echo ${q "${dotted key} has a value in ${name}, which cannot be compared without asking for a passphrase, or a key: it is set again."}
               exit 1
-            fi
-            echo ${q "${dotted key} has no value in ${name} yet."}
-            exit 1
+            ''}
+            exit 0
           '';
       run =
         setup

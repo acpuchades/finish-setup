@@ -58,7 +58,8 @@ exiting 100 + the action's number; finish-setup reads nothing else from it.
 ## Contracts: do not break them silently
 
 - **A check exits 0 (done) or 1 (needed)**; anything else or 60 s is
-  *broken*. The helpers in `nix/checks.nix` must only ever exit 0 or 1.
+  *broken*. It has no terminal (`setsid` in `probe` and `quiet`), so nothing
+  in it can prompt, for a passphrase say. The helpers in `nix/checks.nix` must only ever exit 0 or 1.
 - **Modules do not know the secrets backend; the configuration that uses
   them chooses it, and finish-setup finds it there.** A module names a file
   (`secret`); `nix/detect.nix` reads the finished configuration for what
@@ -74,6 +75,10 @@ exiting 100 + the action's number; finish-setup reads nothing else from it.
 - **Answers stay in the step's process**: environment variables of its
   later actions, never in a file, an argument (process list) or
   finish-setup itself; a secret one is never shown, only its length.
+- **`actions.sops`'s check decrypts nothing** to see whether a key has a
+  value: a key may have a passphrase. Only comparing with an answer decrypts,
+  quietly; where that fails, the value is set again, and the check after it
+  (`FINISH_SETUP_AFTER=1`) trusts sops's success.
 - **An action's `check` and `when`** exit 0 or 1 like a step's; anything
   else is shown as broken, the action not run. Going on where a step was
   left comes from those checks alone.

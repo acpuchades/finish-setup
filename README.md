@@ -107,6 +107,8 @@ Three things make a step:
 2. **`check`**: shell that exits **0** when the step is not needed and **1**
    when it is, printing why. That output is what the checklist shows as
    "Why it is needed", so make it say something useful.
+   It has no terminal: a command in it that would ask for something, a
+   passphrase say, fails instead.
 3. **How to do it**: either **`run`**, shell run on your terminal (it may
    prompt, open an app, wait for you), or, for something done by hand,
    **`instructions`**: shown, then it waits for Enter. For more than one
@@ -270,9 +272,12 @@ secret a module needs, you rarely write these: see [Secrets](#secrets).
 For `actions.sops`:
 
 - `key`, the path to one value (`[ "api" "token" ]`): the action is done
-  once it has a value. Without `value`, your editor opens and the key is
+  once it has a value, which is seen without decrypting the file, so without
+  a key or its passphrase. Without `value`, your editor opens and the key is
   checked after.
-- `value`, the name of an answer: sets `key` to it without an editor. The
+- `value`, the name of an answer: sets `key` to it without an editor, unless
+  it has that value already. With a key behind a passphrase that cannot be
+  told without asking: it is set again, and sops asks for the passphrase. The
   file must exist; a new one is made by opening it.
 - `hosts`: the machines to do it on. On any other, or where the file is not
   there to be changed, it says where to run what, and waits for Enter.
@@ -423,7 +428,8 @@ user's steps look in their home-manager configuration, then in the system's.
 - **The keys.** Root edits as the checkout's owner, so with your keys, and
   the file stays yours. Where yours do not open a sops file, or root owns
   the checkout, the machine's own (`sops.age`, `age.identityPaths`) are
-  tried.
+  tried. A key of yours with a passphrase works: sops asks for it when it
+  opens the file, never while finish-setup checks.
 
 **Another backend** is told once, where it is chosen: a function from the
 file to the [actions](#steps-in-several-parts) that provide it, or `[ ]` to

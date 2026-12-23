@@ -37,8 +37,8 @@ pkgs.runCommand "finish-setup-ui-test" { } ''
   mkdir -p "$HOME/secrets"
   ${pkgs.age}/bin/age-keygen -o "$HOME/age.txt"
   echo "creation_rules: [{ age: $(${pkgs.age}/bin/age-keygen -y "$HOME/age.txt") }]" > "$HOME/secrets/.sops.yaml"
-  (cd "$HOME/secrets" && echo 'other: kept' > box.yaml && ${pkgs.sops}/bin/sops encrypt -i box.yaml)
-  export PATH=${pkgs.sops}/bin:$PATH
+  (cd "$HOME/secrets" && echo 'other: kept' > box.yaml && ${pkgs.sops}/bin/sops encrypt -i box.yaml && printf 'other: kept\ndeep:\n  new: ""\n' > locked.yaml && ${pkgs.sops}/bin/sops encrypt -i locked.yaml)
+  export PATH=${pkgs.sops}/bin:${pkgs.age}/bin:$PATH
   ${python}/bin/python3 actions.py "$PWD/with-actions" "$HOME"
   touch $out
 ''

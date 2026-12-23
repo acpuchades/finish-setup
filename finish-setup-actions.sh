@@ -66,9 +66,11 @@ later() {
   exit $((100 + cur))
 }
 
-# Runs one of the action's quiet snippets (when, check, validate); sets out.
+# Runs one of the action's quiet snippets (when, check, validate,
+# choicesFrom), without a terminal to ask on, as finish-setup's `probe`; sets
+# out.
 quiet() {
-  out=$(timeout 60 "${A[$cur.$1]}" 2>&1 < /dev/null)
+  out=$(setsid -w timeout 60 "${A[$cur.$1]}" 2>&1 < /dev/null)
   local code=$?
   [ "$code" != 124 ] || out="It took over 60 seconds.${out:+
 $out}"
@@ -226,8 +228,9 @@ while [ "$cur" -le "$total" ]; do
       fi
       ;;
   esac
-  # Its own check, if it has one, has the last word.
-  if [ -n "$(field check)" ] && ! quiet check; then
+  # Its own check, if it has one, has the last word. It is told that the
+  # action just succeeded, for what it cannot see itself.
+  if [ -n "$(field check)" ] && ! FINISH_SETUP_AFTER=1 quiet check; then
     trouble 'It is not done yet:' "$out"
     continue
   fi

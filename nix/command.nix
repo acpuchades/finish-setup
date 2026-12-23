@@ -100,6 +100,12 @@ let
       pkgs.gnugrep
       pkgs.gnused
       pkgs.jq
+      # setsid alone: on darwin the rest of util-linux would hide the
+      # system's own commands from the steps.
+      (pkgs.runCommand "finish-setup-setsid" { } ''
+        mkdir -p $out/bin
+        ln -s ${pkgs.util-linux}/bin/setsid $out/bin/setsid
+      '')
     ]
     ++ lib.optional (!isDarwin) pkgs.getent
   );

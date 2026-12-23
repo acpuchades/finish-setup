@@ -66,6 +66,7 @@
           helpers = import ./tests/checks.nix {
             inherit pkgs;
             checks = import ./nix/checks.nix { inherit lib pkgs; };
+            actions = import ./nix/actions.nix { inherit lib pkgs; };
           };
           detect = pkgs.runCommand "finish-setup-detect" { } (
             lib.concatStrings (

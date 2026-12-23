@@ -13,6 +13,7 @@ import sys
 import ui
 from ui import Term, expect
 
+PASSPHRASE = "open sesame"
 SECRET = 'tok-right "quoted"'
 
 
@@ -28,12 +29,37 @@ def main():
     env.pop("VISUAL", None)
     exists = lambda name: os.path.exists(os.path.join(home, name))
 
-    def secrets():
+    def secrets(name="box"):
         out = subprocess.check_output(
-            ["sops", "decrypt", "--output-type", "json", f"{home}/secrets/box.yaml"],
+            ["sops", "decrypt", "--output-type", "json", f"{home}/secrets/{name}.yaml"],
             env=dict(env, SOPS_AGE_KEY_FILE=f"{home}/age.txt"),
         )
         return json.loads(out)
+
+    # 0. A key with a passphrase: only the change itself asks for it, hidden.
+    #    First, so that the step is done for the rest.
+    t = term(["age", "-p", "-o", f"{home}/locked.age", f"{home}/age.txt"], env)
+    t.wait_for("Enter passphrase")
+    t.press(PASSPHRASE, "enter")
+    t.wait_for("Confirm passphrase")
+    t.press(PASSPHRASE, "enter")
+    expect(t.wait_exit() == 0, "the key is locked")
+    for again, value in enumerate(["first", "second"]):
+        t = term([command, "locked"], env)
+        t.wait_for("\n  >", timeout=20)
+        screen = t.text()
+        expect("✓ Set other in" in screen and "done already" in screen, "a value is seen without decrypting")
+        expect("passphrase" not in screen.replace("behind a passphrase", ""), "a check asks for no passphrase")
+        t.press(value, "enter")
+        t.wait_for("Enter passphrase", timeout=20)
+        if again:
+            expect("cannot be compared" in t.text(), "a value that cannot be compared is set again")
+        t.press(PASSPHRASE, "enter")
+        t.wait_for("Summary")
+        expect(t.wait_exit() == 1, "other steps are still needed")
+        expect(PASSPHRASE not in t.text(), "the passphrase is not shown")
+        expect(exists("unlocked"), "the step went through")
+        expect(secrets("locked") == {"other": "kept", "deep": {"new": value}}, "the value is set")
 
     # --json has each step's actions.
     out = subprocess.run([command, "--json"], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout

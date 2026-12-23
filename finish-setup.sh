@@ -99,10 +99,13 @@ indent() {
     END { if (max > 0 && NR > max) printf "%s(%d more lines: `finish-setup`, then ? at its prompt)\n", pre, NR - max }'
 }
 
-# Sets state (ok, needed or broken) and out (what the check printed).
+# Sets state (ok, needed or broken) and out (what the check printed). The
+# check gets a session of its own, so no terminal: what would ask on
+# /dev/tty (for a passphrase) fails at once, rather than wait unseen while
+# the terminal shows what is typed.
 probe() {
   local u=$1 check=$2 code
-  out=$(as "$u" timeout 60 "$check" 2>&1 < /dev/null)
+  out=$(as "$u" setsid -w timeout 60 "$check" 2>&1 < /dev/null)
   code=$?
   case $code in
     0) state=ok ;;

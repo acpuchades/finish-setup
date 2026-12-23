@@ -82,6 +82,45 @@ in
     ];
   };
 
+  # A key with a passphrase: checks neither ask for it nor wait; sops asks
+  # when it changes the file. No check has a terminal.
+  locked = {
+    description = "Secrets behind a passphrase.";
+    check = ''
+      if (: < /dev/tty) 2> /dev/null; then echo "a check has a terminal"; exit 4; fi
+      [ -e "$HOME/unlocked" ] || { echo "still locked"; exit 1; }
+    '';
+    actions =
+      let
+        locked = {
+          file = "~/secrets/locked.yaml";
+          environment.SOPS_AGE_KEY_FILE = "~/locked.age";
+        };
+      in
+      [
+        (actions.sops (locked // { key = [ "other" ]; }))
+        {
+          title = "New value";
+          ask.name = "VALUE";
+        }
+        (actions.sops (
+          locked
+          // {
+            key = [
+              "deep"
+              "new"
+            ];
+            value = "VALUE";
+          }
+        ))
+        {
+          title = "Unlock";
+          when = "! (: < /dev/tty) 2> /dev/null";
+          run = ''touch "$HOME/unlocked"'';
+        }
+      ];
+  };
+
   fails = {
     description = "A plain run that fails the first time.";
     after = [ "edit" ];

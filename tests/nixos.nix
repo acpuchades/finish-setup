@@ -206,6 +206,21 @@ pkgs.testers.runNixOSTest {
     assert "stopped at 2/2: Rebuild this machine" in out, out
     out = machine.succeed("su - alice -c 'sops decrypt nix-config/secrets/box.yaml'")
     assert out == "other: kept\nfound: by-alice\n", out
+    # The same with a passphrase on alice's key: still as alice, and sops asks.
+    machine.succeed("""su - alice -c '
+      set -e
+      cd nix-config/secrets
+      echo "other: kept" > box.yaml
+      sops encrypt -i box.yaml
+      mv ~/.config/sops/age/keys.txt ~/plain-key.txt
+    '""")
+    machine.succeed("(sleep 5; echo sesame; sleep 5; echo sesame; sleep 5) | script -qec 'su alice -c \"age -p -o /home/alice/.config/sops/age/keys.txt /home/alice/plain-key.txt\"' /dev/null")
+    status, out = machine.execute("(sleep 30; echo sesame; sleep 20; echo; sleep 5; echo l) | script -qec 'env SUDO_USER=alice EDITOR=${editor} finish-setup found-sops' /dev/null")
+    print(out)
+    assert "/home/alice/nix-config/secrets/box.yaml (as alice)" in out, out
+    assert "Enter passphrase" in out and "sesame" not in out.split("Enter passphrase")[1], out
+    out = machine.succeed("su - alice -c 'SOPS_AGE_KEY_FILE=~/plain-key.txt sops decrypt --extract \"[\\\"found\\\"]\" nix-config/secrets/box.yaml < /dev/null'")
+    assert out.strip() == "by-alice", out
     status, out = machine.execute("(sleep 60; echo; sleep 5; echo l) | script -qec 'env SUDO_USER=alice EDITOR=${editor} finish-setup found-age' /dev/null")
     print(out)
     assert "stopped at 2/2: Rebuild this machine" in out, out
